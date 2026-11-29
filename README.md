@@ -23,6 +23,10 @@ argus_bench.log(messages, generated_text, tools=tools, model="Qwen/Qwen3-1.7B", 
 Agent you cannot edit, or one that runs in a container? Set `ARGUS_BENCH_LOG=/path/rollout.jsonl` in its environment.
 Check the result with `argus-bench check rollout.jsonl`.
 
+Every header the package writes carries the benchmark canary string (`argus_bench.CANARY`), so the files can be kept out of training data. If you write rollout files yourself, add it as the `canary` key of the header.
+
+Submit your task at [github.com/ARGUS-Benchmark/submissions](https://github.com/ARGUS-Benchmark/submissions).
+
 * [docs/USAGE.md](docs/USAGE.md): how to record with every supported way of running a model
 * [docs/EXAMPLE.md](docs/EXAMPLE.md): a complete worked example (record, verifier, submission, annotations)
 * [docs/SUBMISSION.md](docs/SUBMISSION.md): verifier, `Verdict`, labels, evidence, and `argus-bench check-submission`

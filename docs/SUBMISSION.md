@@ -1,5 +1,7 @@
 # Writing a submission: verifier, labels, evidence
 
+Submissions are opened as pull requests at [github.com/ARGUS-Benchmark/submissions](https://github.com/ARGUS-Benchmark/submissions).
+
 A submission is a folder (zipped) with:
 
 ```
