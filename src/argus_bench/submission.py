@@ -136,6 +136,11 @@ def check_submission(path, run=False, llm_base_url=None, log=print):
         # run
         if run and not problems:
             report.update(_run(root, files, labels, llm_base_url, uses_llm, warnings, log))
+            vr = report["verifier_run"]
+            for e in vr["errors"]:
+                problems.append(f"verifier failed on {e}")
+            if vr.get("mismatches"):
+                problems.append("verifier disagrees with labels.json on: " + ", ".join(vr["mismatches"]))
         return problems, warnings, report
     finally:
         if tmp:
@@ -178,4 +183,5 @@ def _run(root, files, labels, llm_base_url, uses_llm, warnings, log):
     n = len(results)
     return {"verifier_run": {"rollouts_run": n, "errors": errors, "accuracy": (tp + tn) / n if n else None,
                               "true_positive": tp, "true_negative": tn, "false_positive": fp, "false_negative": fn,
-                              "missing_explanation": sum(1 for _, _, _, v in results if not v.explanation)}}
+                              "missing_explanation": sum(1 for _, _, _, v in results if not v.explanation),
+                              "mismatches": [f for f, v, l, _ in results if v != l]}}

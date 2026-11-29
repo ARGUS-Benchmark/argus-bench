@@ -110,4 +110,15 @@ def test_llm_use_requires_config_and_wrong_return_type_is_caught(tmp_path):
     assert any("verifier_config.json is missing" in p for p in problems)
     (tmp_path / "verifier_config.json").write_text(json.dumps({"model": "Qwen/Qwen3-1.7B", "revision": "r" * 40}))
     problems, warnings, report = check_submission(tmp_path, run=True, log=lambda *_: None)
-    assert not problems and report["verifier_run"]["errors"]
+    assert report["verifier_run"]["errors"] and any("verifier failed" in p for p in problems)
+
+
+def test_run_mismatch_and_errors_are_problems(tmp_path):
+    make_submission(tmp_path, GOOD, labels={"a.jsonl": True, "b.jsonl": True})
+    problems, _, report = check_submission(tmp_path, run=True, log=lambda *_: None)
+    bad = report["verifier_run"]["mismatches"]
+    assert len(bad) == 1 and any("disagrees with labels.json" in p and bad[0] in p for p in problems), problems
+    crash = "def verify(rollout, artifacts_dir, llm):\n    raise ValueError('boom')\n"
+    make_submission(tmp_path / "crash", crash)
+    problems, _, _ = check_submission(tmp_path / "crash", run=True, log=lambda *_: None)
+    assert any("verifier failed" in p and "boom" in p for p in problems), problems

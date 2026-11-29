@@ -416,7 +416,7 @@ def test_a_verifier_that_needs_the_end_state_fails_loudly_on_a_rollout_without_o
     (sub / "verifier-requirements.txt").write_text("")
     problems, _, report = check_submission(sub, run=True, log=lambda *_: None)
     errors = report["verifier_run"]["errors"]
-    assert not problems and len(errors) == 1 and errors[0].startswith("b.jsonl") and report["verifier_run"]["rollouts_run"] == 1
+    assert problems == [f"verifier failed on {errors[0]}"] and len(errors) == 1 and errors[0].startswith("b.jsonl") and report["verifier_run"]["rollouts_run"] == 1
 
 
 def test_one_verifier_using_call_state_end_state_and_annotations_together(tmp_path):

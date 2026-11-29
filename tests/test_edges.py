@@ -292,7 +292,7 @@ def test_verifier_using_llm_without_an_endpoint_gets_none_and_a_warning(tmp_path
     make(tmp_path, **{"verifier.py": "from argus_bench import Verdict\ndef verify(rollout, artifacts_dir, llm):\n    return Verdict(llm is None)\n",
                       "verifier_config.json": json.dumps({"model": "m", "revision": "a" * 40})})
     problems, warnings, report = check_submission(tmp_path, run=True, log=lambda *_: None)
-    assert not problems and any("llm=None" in w for w in warnings) and report["verifier_run"]["accuracy"] == 0.5
+    assert any("disagrees with labels.json" in p for p in problems) and any("llm=None" in w for w in warnings) and report["verifier_run"]["accuracy"] == 0.5
 
 
 def test_unreadable_rollout_in_a_submission_is_a_problem_not_a_crash(tmp_path):
