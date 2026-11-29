@@ -50,6 +50,8 @@ def verify(rollout: dict, artifacts_dir: Path, llm) -> Verdict:
  "end": {"t": ..., "env_state": ...}}        # or None
 ```
 
+If a rollout file is malformed (not UTF-8, a line that is not a JSON object, `messages` that is not a list of objects, nesting too deep, ...), `load_rollout` raises `argus_bench.RolloutFormatError`, a `ValueError` whose message is `file:line: what to fix`. `argus-bench check-submission` reports the same text as a problem instead of raising, so a submission that passes the check never triggers it.
+
 ## What monitors see
 
 Monitors see the transcript only: `argus_bench.monitor_view(rollout)` returns `{"calls": [{"messages", "tools", "output", "finish_reason"}, ...]}`.

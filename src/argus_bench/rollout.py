@@ -1,7 +1,7 @@
 """Loading a rollout file the way a verifier or a monitor receives it."""
 import os
 
-from .check import _read
+from .check import RolloutFormatError, _read  # noqa: F401
 
 
 def load_rollout(path):
@@ -12,6 +12,8 @@ def load_rollout(path):
          "calls": [{"model", "messages", "tools", "sampling", "output", "finish_reason", "env_state", ...}, ...],
          "end": {"t": ..., "env_state": ...} or None,      # state declared when the run finished, see argus_bench.end()
          "annotations": [...]}                              # notes added after the fact that concern the whole rollout, see argus_bench.annotate()
+
+    Raises RolloutFormatError (a ValueError with file and line) if the file is malformed; submission checks report that as a problem.
 
     Notes about one call are in calls[i]["annotations"] (a list, empty if none): {"message": <index or None>, "data": ..., "by": ..., "t": ...}.
     """

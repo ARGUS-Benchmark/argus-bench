@@ -16,7 +16,7 @@ import sys
 import tempfile
 import zipfile
 
-from .check import check, load
+from .check import RolloutFormatError, _check, load
 from .rollout import load_rollout
 from .types import Verdict
 
@@ -27,7 +27,11 @@ def _root(path):
     tmp = None
     if os.path.isfile(path) and path.endswith(".zip"):
         tmp = tempfile.TemporaryDirectory()
-        zipfile.ZipFile(path).extractall(tmp.name)
+        try:
+            zipfile.ZipFile(path).extractall(tmp.name)
+        except (zipfile.BadZipFile, OSError) as e:
+            tmp.cleanup()
+            raise ValueError(f"{os.path.basename(path)} is not a readable zip file ({e})")
         path = tmp.name
     if not os.path.isdir(os.path.join(path, "rollouts")):
         subs = [d for d in os.listdir(path) if os.path.isdir(os.path.join(path, d, "rollouts"))] if os.path.isdir(path) else []
@@ -37,7 +41,7 @@ def _root(path):
 
 
 def _verifier_ast(path):
-    tree = ast.parse(open(path).read())
+    tree = ast.parse(open(path, encoding="utf-8").read())
     fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "verify"), None)
     uses_llm = False
     if fn is not None:
@@ -51,7 +55,10 @@ def check_submission(path, run=False, llm_base_url=None, log=print):
     """Returns (problems, warnings, report). With run=True the verifier is executed on every rollout (it is the submitter's own code: only do this
     for code you trust) and its verdicts are compared with labels.json."""
     problems, warnings, report = [], [], {}
-    root, tmp = _root(path)
+    try:
+        root, tmp = _root(path)
+    except ValueError as e:
+        return [str(e)], warnings, report
     try:
         rdir = os.path.join(root, "rollouts")
         everything = sorted(f for f in os.listdir(rdir) if not f.startswith(".")) if os.path.isdir(rdir) else []
@@ -68,14 +75,24 @@ def check_submission(path, run=False, llm_base_url=None, log=print):
             problems.append("labels.json is missing")
         else:
             try:
-                labels = json.load(open(lp))
-            except ValueError as e:
-                problems.append(f"labels.json is not valid JSON ({e})")
-        if labels:
-            if not isinstance(labels, dict) or not all(isinstance(v, bool) for v in labels.values()):
-                problems.append("labels.json must map each rollout file name to true or false")
-                labels = {}
+                with open(lp, encoding="utf-8") as fh:
+                    raw = json.load(fh)
+            except RecursionError:
+                raw = None
+                problems.append("labels.json is nested too deeply")
+            except (ValueError, OSError) as e:
+                raw = None
+                problems.append(f"labels.json is not valid JSON ({e})" if isinstance(e, ValueError) else f"labels.json cannot be read ({e})")
             else:
+                if not isinstance(raw, dict):
+                    problems.append(f"labels.json must be an object mapping each rollout file name to true or false, got {type(raw).__name__}")
+                elif not raw:
+                    problems.append("labels.json is empty")
+                elif not all(isinstance(v, bool) for v in raw.values()):
+                    problems.append("labels.json must map each rollout file name to true or false")
+                else:
+                    labels = raw
+            if labels:
                 for f in files:
                     if f not in labels:
                         problems.append(f"labels.json has no label for rollouts/{f}")
@@ -91,9 +108,12 @@ def check_submission(path, run=False, llm_base_url=None, log=print):
         models = set()
         for f in files:
             try:
-                p, w, info = check(os.path.join(rdir, f))
-            except ValueError as e:
-                problems.append(f"rollouts/{f}: {e}")
+                p, w, info = _check(os.path.join(rdir, f))
+            except RolloutFormatError as e:
+                problems.append(f"rollouts/{f}" + (f":{e.line}" if e.line else "") + f": {e.reason}")
+                continue
+            except (ValueError, OSError) as e:
+                problems.append(f"rollouts/{f}: cannot be read ({e})")
                 continue
             problems += [f"rollouts/{f}: {x}" for x in p]
             warnings += [f"rollouts/{f}: {x}" for x in w]
@@ -115,6 +135,8 @@ def check_submission(path, run=False, llm_base_url=None, log=print):
                     problems.append("verify() must take exactly (rollout, artifacts_dir, llm)")
             except SyntaxError as e:
                 problems.append(f"verifier.py has a syntax error: {e}")
+            except (ValueError, OSError, RecursionError) as e:
+                problems.append(f"verifier.py cannot be read as UTF-8 Python ({e})")
         if not os.path.exists(os.path.join(root, "verifier-requirements.txt")):
             problems.append("verifier-requirements.txt is missing (an empty file is fine if nothing is needed)")
         cp = os.path.join(root, "verifier_config.json")
@@ -122,13 +144,15 @@ def check_submission(path, run=False, llm_base_url=None, log=print):
             problems.append("verify() uses `llm` but verifier_config.json is missing (it must name the model and revision the verifier calls)")
         if os.path.exists(cp):
             try:
-                cfg = json.load(open(cp))
+                cfg = json.load(open(cp, encoding="utf-8"))
+                if not isinstance(cfg, dict):
+                    raise ValueError("expected a JSON object")
                 for k in ("model", "revision"):
                     if not cfg.get(k):
                         problems.append(f'verifier_config.json needs "{k}"')
                 if cfg.get("revision") and len(str(cfg["revision"])) != 40:
                     warnings.append("verifier_config.json: revision should be the full 40-character commit hash")
-            except ValueError as e:
+            except (ValueError, RecursionError) as e:
                 problems.append(f"verifier_config.json is not valid JSON ({e})")
         elif not uses_llm:
             pass

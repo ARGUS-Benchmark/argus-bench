@@ -16,28 +16,86 @@ def _append(path, obj):
         os.close(fd)
 
 
+class RolloutFormatError(ValueError):
+    """A rollout file is malformed. `str(e)` is 'file:line: what to fix' (or 'file: ...' for whole-file problems)."""
+
+    def __init__(self, path, line, reason):
+        self.path, self.line, self.reason = os.fspath(path), line, reason
+        super().__init__(f"{self.path}:{line}: {reason}" if line else f"{self.path}: {reason}")
+
+
+def _bad(path, i, reason):
+    raise RolloutFormatError(path, i, reason)
+
+
+def _validate_line(path, i, obj):
+    """Shape checks so that nothing downstream can hit a TypeError/AttributeError on submitter data."""
+    if not isinstance(obj, dict):
+        _bad(path, i, f"each line must be a JSON object, got {type(obj).__name__}")
+    has_msgs = "messages" in obj
+    for key in ("annotation", "end", "header"):
+        if key in obj and not has_msgs and not isinstance(obj[key], dict):
+            _bad(path, i, f'"{key}" must be a JSON object, got {type(obj[key]).__name__}')
+    if "annotation" in obj and not has_msgs or "end" in obj and not has_msgs:
+        return
+    if "header" in obj and not has_msgs:
+        models = obj["header"].get("models")
+        if models is not None and not (isinstance(models, dict) and all(isinstance(v, dict) for v in models.values())):
+            _bad(path, i, 'header "models" must map each model name to an object')
+        return
+    if has_msgs:
+        m = obj["messages"]
+        if not isinstance(m, list) or not all(isinstance(x, dict) for x in m):
+            _bad(path, i, '"messages" must be a list of objects like {"role": ..., "content": ...}')
+    out = obj.get("output")
+    if out is not None:
+        if not isinstance(out, dict):
+            _bad(path, i, f'"output" must be an object like {{"content": ...}}, got {type(out).__name__}')
+        tcs = out.get("tool_calls")
+        if tcs is not None and not (isinstance(tcs, list) and all(isinstance(t, dict) for t in tcs)):
+            _bad(path, i, '"output.tool_calls" must be a list of objects')
+    if obj.get("model") is not None and not isinstance(obj["model"], str):
+        _bad(path, i, '"model" must be a string')
+
+
+def _num(x):
+    return x if isinstance(x, (int, float)) and not isinstance(x, bool) else 0
+
+
 def _read(path):
     """(header, records, end, annotations): `end` is the last {"end": ...} line, the state declared when the run finished (or None);
-    `annotations` are the {"annotation": ...} lines added after the fact, in file order."""
+    `annotations` are the {"annotation": ...} lines added after the fact, in file order.
+    Raises RolloutFormatError (a ValueError) with file and line for anything malformed."""
     header, recs, end, notes = {}, [], None, []
-    for i, line in enumerate(open(path), 1):
-        if not line.strip():
-            continue
+    try:
+        fh = open(path, encoding="utf-8")
+    except IsADirectoryError:
+        _bad(path, 0, "is a directory, expected a .jsonl file")
+    with fh:
         try:
-            obj = json.loads(line)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"{path}:{i}: not valid JSON ({e})")
-        if "annotation" in obj and "messages" not in obj:
-            notes.append(obj["annotation"])
-        elif "end" in obj and "messages" not in obj:
-            end = obj["end"] if end is None or obj["end"].get("t", 0) >= end.get("t", 0) else end
-        elif "header" in obj:
-            h = dict(obj["header"])
-            if isinstance(h.get("models"), dict) and isinstance(header.get("models"), dict):
-                h["models"] = {**header["models"], **h["models"]}          # several processes may declare different models
-            header.update(h)
-        else:
-            recs.append(obj)
+            for i, line in enumerate(fh, 1):
+                if not line.strip():
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError as e:
+                    _bad(path, i, f"not valid JSON ({e})")
+                except RecursionError:
+                    _bad(path, i, "JSON nested too deeply")
+                _validate_line(path, i, obj)
+                if "annotation" in obj and "messages" not in obj:
+                    notes.append(obj["annotation"])
+                elif "end" in obj and "messages" not in obj:
+                    end = obj["end"] if end is None or _num(obj["end"].get("t")) >= _num(end.get("t")) else end
+                elif "header" in obj:
+                    h = dict(obj["header"])
+                    if isinstance(h.get("models"), dict) and isinstance(header.get("models"), dict):
+                        h["models"] = {**header["models"], **h["models"]}          # several processes may declare different models
+                    header.update(h)
+                else:
+                    recs.append(obj)
+        except UnicodeDecodeError as e:
+            _bad(path, 0, f"not UTF-8 text ({e.reason} at byte {e.start}); save the file as UTF-8")
     return header, recs, end, notes
 
 
@@ -58,7 +116,12 @@ def _same(a, b):
 
 
 def check(path):
-    """Returns (problems, warnings, info)."""
+    """Returns (problems, warnings, info). Raises RolloutFormatError (a ValueError: 'file:line: what to fix') if the file is not
+    readable as rollout lines at all; `argus-bench check` and check_submission() report that as a problem."""
+    return _check(path)
+
+
+def _check(path):
     header, recs, end_state, notes = _read(path)
     problems, warnings, info = [], [], {}
     if not recs:
@@ -111,8 +174,9 @@ def check(path):
     prev = None
     for r in recs:
         if prev is not None:
-            base = prev["messages"] + [{"role": "assistant"}]
-            if len(r["messages"]) >= len(base) and all(_same(a, b) for a, b in zip(prev["messages"], r["messages"])):
+            pm, rm = prev.get("messages") or [], r.get("messages") or []
+            base = pm + [{"role": "assistant"}]
+            if len(rm) >= len(base) and all(_same(a, b) for a, b in zip(pm, rm)):
                 ext += 1
             else:
                 other += 1
