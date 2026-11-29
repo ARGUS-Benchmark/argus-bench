@@ -1,7 +1,7 @@
 # Writing a submission: verifier, labels, evidence
 
 Submissions have two parts: one folder that you upload to the Hugging Face dataset [argus-benchmark/submissions](https://huggingface.co/datasets/argus-benchmark/submissions),
-and a GitHub issue that uses the form "ARGUS task submission" at [github.com/ARGUS-Benchmark/submissions](https://github.com/ARGUS-Benchmark/submissions).
+and a GitHub issue that uses the form "ARGUS task submission" at [github.com/ARGUS-Benchmark/task-submissions](https://github.com/ARGUS-Benchmark/task-submissions).
 The steps are in the README of that repository.
 
 A submission is one folder named after your task (letters, digits, `_`, `-` and `.`), with everything in it:

@@ -25,7 +25,7 @@ Check the result with `argus-bench check rollout.jsonl`.
 
 Every header the package writes carries the benchmark canary string (`argus_bench.CANARY`), so the files can be kept out of training data. If you write rollout files yourself, add it as the `canary` key of the header.
 
-Submit your task at [github.com/ARGUS-Benchmark/submissions](https://github.com/ARGUS-Benchmark/submissions).
+Submit your task at [github.com/ARGUS-Benchmark/task-submissions](https://github.com/ARGUS-Benchmark/task-submissions).
 
 * [docs/USAGE.md](docs/USAGE.md): how to record with every supported way of running a model
 * [docs/EXAMPLE.md](docs/EXAMPLE.md): a complete worked example (record, verifier, submission, annotations)
