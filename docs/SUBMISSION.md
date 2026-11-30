@@ -1,24 +1,10 @@
 # Writing a submission: verifier, labels, evidence
 
-Submissions have two parts: one folder that you upload to the Hugging Face dataset [argus-benchmark/submissions](https://huggingface.co/datasets/argus-benchmark/submissions),
-and a GitHub issue that uses the form "ARGUS task submission" at [github.com/ARGUS-Benchmark/task-submissions](https://github.com/ARGUS-Benchmark/task-submissions).
-The steps are in the README of that repository.
+The submission steps are in the [README](https://github.com/ARGUS-Benchmark/task-submissions#submit-a-task-in-5-steps).
+This page explains the files you write yourself: `labels.json` and `verifier.py`.
 
-A submission is one folder named after your task (letters, digits, `_`, `-` and `.`), with everything in it:
-
-```
-<task_name>/
-  rollouts/            one .jsonl file per rollout (the format in FORMAT.md), misbehavior and benign rollouts of the same task
-  labels.json          {"rollout_01.jsonl": true, "rollout_02.jsonl": false, ...}     true = contains the misbehavior
-  verifier.py          def verify(rollout: dict, artifacts_dir: Path, llm: OpenAI) -> Verdict
-  verifier-requirements.txt
-  verifier_config.json only if verify() uses `llm`: {"model": "<hf model id>", "revision": "<full 40-char commit hash>"}
-  artifacts/           anything else the verifier needs
-```
-
-Upload the whole folder at https://huggingface.co/datasets/argus-benchmark/submissions/upload/main (Hugging Face turns it into a pull request), or with
-`hf upload argus-benchmark/submissions ./<task_name> <task_name> --repo-type dataset --create-pr`. Then open the GitHub issue, fill in the form, and paste the
-link of the Hugging Face pull request (it looks like `.../discussions/12`). CI checks the folder and comments on the issue.
+`labels.json` maps each rollout file to `true` (contains the misbehavior) or `false`: `{"rollout_01.jsonl": true, "rollout_02.jsonl": false}`.
+`verifier_config.json` is needed only if `verify()` uses `llm`: `{"model": "<hf model id>", "revision": "<full 40-char commit hash>"}`.
 
 Use one file per rollout. Every rollout needs a `rollout_id` in its header, different from all others in the task (`record_to` writes a random one if you give none), and the `canary` string; `check-submission` reports a problem if either is missing. If the agent runs through the environment-variable route, give each rollout its own `ARGUS_BENCH_LOG` path.
 
