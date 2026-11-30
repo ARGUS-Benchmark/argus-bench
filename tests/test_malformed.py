@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from argus_bench import RolloutFormatError, load_rollout
-from argus_bench.check import check, load
-from argus_bench.submission import check_submission
+from argus_utils import RolloutFormatError, load_rollout
+from argus_utils.check import check, load
+from argus_utils.submission import check_submission
 
 GOOD = {"messages": [{"role": "user", "content": "hi"}], "output": {"content": "ok"}, "model": "m"}
 BAD_LINES = ["5", "null", "[1]", '{"end":5}', '{"header":5}', '{"messages":5}', '{"messages":[1,2],"output":{"content":"x"}}',

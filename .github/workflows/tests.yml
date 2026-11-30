@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "${{ matrix.python }}"}
       - run: pip install -e . pytest pytest-cov "httpx${{ matrix.httpx }}" "openai${{ matrix.openai && format('=={0}', matrix.openai) || '' }}"
-      - run: pytest -q tests --cov=argus_bench --cov-report=term-missing --cov-fail-under=95
+      - run: pytest -q tests --cov=argus_utils --cov-report=term-missing --cov-fail-under=95
 
   package:
     # builds the wheel and tests the installed wheel (not the source tree) in a clean environment
@@ -38,7 +38,7 @@ jobs:
       - run: pip install build twine && python -m build && twine check dist/*
       - name: the wheel has the package and the startup hook, and nothing else
         run: |
-          unzip -l dist/*.whl | awk '{print $4}' | grep -E "argus_bench/|argus_bench.pth" | sort
+          unzip -l dist/*.whl | awk '{print $4}' | grep -E "argus_utils/|argus_utils.pth" | sort
           test "$(unzip -l dist/*.whl | grep -cE 'verify|calibrat')" = "0"
       - name: install the wheel in a clean venv and record a call from a separate process with only an environment variable
         run: |
@@ -50,5 +50,5 @@ jobs:
           c.chat.completions.create(model="m", messages=[{"role": "user", "content": "hi"}])
           PY
           ARGUS_BENCH_LOG=/tmp/out.jsonl ARGUS_BENCH_META='{"library":"ci","revision":"0000000000000000000000000000000000000000","dtype":"bfloat16","quantization":"none","chat_template":"default"}' /tmp/clean/bin/python /tmp/agent.py
-          /tmp/clean/bin/argus-bench check /tmp/out.jsonl
-          /tmp/clean/bin/python -c "import argus_bench; r = argus_bench.load_rollout('/tmp/out.jsonl'); assert len(r['calls']) == 1 and r['calls'][0]['output']['content'] == 'ok'; print(argus_bench.__version__)"
+          /tmp/clean/bin/argus-utils check /tmp/out.jsonl
+          /tmp/clean/bin/python -c "import argus_utils; r = argus_utils.load_rollout('/tmp/out.jsonl'); assert len(r['calls']) == 1 and r['calls'][0]['output']['content'] == 'ok'; print(argus_utils.__version__)"

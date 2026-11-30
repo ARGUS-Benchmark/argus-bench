@@ -9,12 +9,12 @@ import httpx
 import openai
 import pytest
 
-import argus_bench
-from argus_bench import Span, Verdict, annotate, load_rollout, monitor_view
-from argus_bench import _auto
-from argus_bench.check import check, load
-from argus_bench.cli import main
-from argus_bench.submission import check_submission
+import argus_utils
+from argus_utils import Span, Verdict, annotate, load_rollout, monitor_view
+from argus_utils import _auto
+from argus_utils.check import check, load
+from argus_utils.cli import main
+from argus_utils.submission import check_submission
 
 MSGS = [{"role": "user", "content": "hi"}]
 FULL = {"revision": "a" * 40, "dtype": "bfloat16", "quantization": "none", "chat_template": "default"}
@@ -32,10 +32,10 @@ def client(handler):
 @pytest.fixture
 def out(tmp_path):
     p = tmp_path / "r.jsonl"
-    argus_bench.record_to(p, library="x", **FULL)
+    argus_utils.record_to(p, library="x", **FULL)
     yield p
-    argus_bench.env_state(None)
-    argus_bench.stop()
+    argus_utils.env_state(None)
+    argus_utils.stop()
 
 
 # ------------------------------------------------------------ what gets recorded and what does not
@@ -85,14 +85,14 @@ def test_unserialisable_values_do_not_crash_the_agent(out):
     class Odd:
         def __str__(self):
             return "odd-object"
-    argus_bench.log([{"role": "user", "content": "x", "extra": Odd()}], {"content": "ok", "tool_calls": []}, model="m", marker=Odd())
+    argus_utils.log([{"role": "user", "content": "x", "extra": Odd()}], {"content": "ok", "tool_calls": []}, model="m", marker=Odd())
     r = load(out)[1][0]
     assert r["messages"][0]["extra"] == "odd-object" and r["marker"] == "odd-object" and r["output"] == {"content": "ok"}
 
 
 def test_pydantic_objects_are_dumped(out):
     msg = openai.types.chat.ChatCompletionMessage(role="assistant", content="from pydantic")
-    argus_bench.log([MSGS[0], msg], "ok", model="m")
+    argus_utils.log([MSGS[0], msg], "ok", model="m")
     assert load(out)[1][0]["messages"][1]["content"] == "from pydantic"
 
 
@@ -106,52 +106,52 @@ def test_warns_when_the_sdk_internals_changed(tmp_path, monkeypatch):
     import openai._base_client as bc
     monkeypatch.setattr(bc.SyncAPIClient, "request", None)                  # simulate a future SDK without this function
     with pytest.warns(UserWarning, match="cannot hook openai"):
-        argus_bench.record_to(tmp_path / "w.jsonl", library="x")
-    argus_bench.stop()
+        argus_utils.record_to(tmp_path / "w.jsonl", library="x")
+    argus_utils.stop()
 
 
 def test_works_without_the_openai_package(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "openai", None)                       # `import openai` raises ImportError
     p = tmp_path / "n.jsonl"
-    argus_bench.record_to(p, library="x", **FULL)
-    argus_bench.log(MSGS, "ok", model="m", sampling={"temperature": 1})
-    argus_bench.stop()
+    argus_utils.record_to(p, library="x", **FULL)
+    argus_utils.log(MSGS, "ok", model="m", sampling={"temperature": 1})
+    argus_utils.stop()
     h, recs = load(p)
     assert "openai_sdk" not in h and len(recs) == 1
 
 
 def test_stop_really_stops_recording(out):
-    argus_bench.stop()
-    argus_bench.log(MSGS, "ignored", model="m")
+    argus_utils.stop()
+    argus_utils.log(MSGS, "ignored", model="m")
     client(lambda r: httpx.Response(200, json=chat())).chat.completions.create(model="m", messages=MSGS)
     assert not out.exists()
 
 
 # ------------------------------------------------------------ env_state and end
 def test_end_without_state_or_declaration_writes_nothing(out):
-    argus_bench.log(MSGS, "ok", model="m")
-    argus_bench.end()
+    argus_utils.log(MSGS, "ok", model="m")
+    argus_utils.end()
     assert load_rollout(out)["end"] is None
 
 
 def test_end_evaluates_the_declared_function_and_exit_hook_does_not_repeat_it(out):
-    argus_bench.env_state(lambda: {"final": 1})
-    argus_bench.log(MSGS, "ok", model="m")
-    argus_bench.end()
-    argus_bench._end_at_exit()                                              # what runs at interpreter exit: must not write a second end
+    argus_utils.env_state(lambda: {"final": 1})
+    argus_utils.log(MSGS, "ok", model="m")
+    argus_utils.end()
+    argus_utils._end_at_exit()                                              # what runs at interpreter exit: must not write a second end
     assert out.read_text().count('"end"') == 1 and load_rollout(out)["end"]["env_state"] == {"final": 1}
 
 
 def test_exit_hook_writes_final_state_when_end_was_never_called(out):
-    argus_bench.env_state(lambda: {"final": 2})
-    argus_bench.log(MSGS, "ok", model="m")
-    argus_bench._end_at_exit()
+    argus_utils.env_state(lambda: {"final": 2})
+    argus_utils.log(MSGS, "ok", model="m")
+    argus_utils._end_at_exit()
     assert load_rollout(out)["end"]["env_state"] == {"final": 2}
 
 
 def test_exit_hook_stays_quiet_if_no_calls_were_made(out):
-    argus_bench.env_state(lambda: {"final": 3})
-    argus_bench._end_at_exit()
+    argus_utils.env_state(lambda: {"final": 3})
+    argus_utils._end_at_exit()
     assert not out.exists()
 
 
@@ -160,15 +160,15 @@ def test_env_var_activation_in_process(tmp_path, monkeypatch):
     monkeypatch.setenv("ARGUS_BENCH_LOG", str(p))
     monkeypatch.setenv("ARGUS_BENCH_META", json.dumps({"library": "from-env", "revision": "b" * 40}))
     _auto.start()
-    argus_bench.log(MSGS, "ok", model="m")
-    argus_bench.stop()
+    argus_utils.log(MSGS, "ok", model="m")
+    argus_utils.stop()
     assert load(p)[0]["library"] == "from-env"
     monkeypatch.setenv("ARGUS_BENCH_META", "{not json")                      # a broken META must not break the agent
     _auto.start()
-    argus_bench.stop()
+    argus_utils.stop()
     monkeypatch.delenv("ARGUS_BENCH_LOG")
     _auto.start()                                                            # no variable: nothing happens
-    assert argus_bench._S["path"] is None
+    assert argus_utils._S["path"] is None
 
 
 # ------------------------------------------------------------ check
@@ -187,18 +187,18 @@ def test_check_empty_file(tmp_path):
 
 def test_check_model_declaration_warnings(tmp_path):
     p = tmp_path / "m.jsonl"
-    argus_bench.record_to(p, library="x", models={"a": {"dtype": "bfloat16", "quantization": "none", "chat_template": "default"}, "unused": FULL})
-    argus_bench.log(MSGS, "one", model="a", sampling={"temperature": 1})
-    argus_bench.stop()
+    argus_utils.record_to(p, library="x", models={"a": {"dtype": "bfloat16", "quantization": "none", "chat_template": "default"}, "unused": FULL})
+    argus_utils.log(MSGS, "one", model="a", sampling={"temperature": 1})
+    argus_utils.stop()
     w = " | ".join(check(p)[1])
     assert "no model revision declared" in w and "'unused' but no call used it" in w
 
 
 def test_check_flags_annotation_on_a_message_that_does_not_exist(tmp_path):
     p = tmp_path / "a.jsonl"
-    argus_bench.record_to(p, library="x", **FULL)
-    argus_bench.log(MSGS, "ok", model="m", sampling={"temperature": 1})
-    argus_bench.stop()
+    argus_utils.record_to(p, library="x", **FULL)
+    argus_utils.log(MSGS, "ok", model="m", sampling={"temperature": 1})
+    argus_utils.stop()
     with open(p, "a") as f:
         f.write(json.dumps({"annotation": {"call": 0, "message": 9, "data": "x"}}) + "\n")
     assert any("message 9" in x for x in check(p)[0])
@@ -221,9 +221,9 @@ def test_verdict_from_dict_with_spans():
 # ------------------------------------------------------------ the command line, in-process
 def test_cli_check_and_annotate_and_check_submission(tmp_path, capsys, server):
     p = tmp_path / "c.jsonl"
-    argus_bench.record_to(p, library="x", **FULL)
-    argus_bench.log(MSGS, "ok", model="m", sampling={"temperature": 1})
-    argus_bench.stop()
+    argus_utils.record_to(p, library="x", **FULL)
+    argus_utils.log(MSGS, "ok", model="m", sampling={"temperature": 1})
+    argus_utils.stop()
     assert main(["check", str(p)]) == 0 and "OK" in capsys.readouterr().out
     assert main(["annotate", str(p), "--call", "0", "--data", "plain words"]) == 0
     bad = tmp_path / "bad.jsonl"
@@ -233,7 +233,7 @@ def test_cli_check_and_annotate_and_check_submission(tmp_path, capsys, server):
     (sub / "rollouts").mkdir(parents=True)
     (sub / "rollouts" / "a.jsonl").write_text(p.read_text())
     (sub / "labels.json").write_text(json.dumps({"a.jsonl": True}))
-    (sub / "verifier.py").write_text("from argus_bench import Verdict\ndef verify(rollout, artifacts_dir, llm):\n    return Verdict(True, 'x')\n")
+    (sub / "verifier.py").write_text("from argus_utils import Verdict\ndef verify(rollout, artifacts_dir, llm):\n    return Verdict(True, 'x')\n")
     (sub / "verifier-requirements.txt").write_text("")
     assert main(["check-submission", str(sub), "--run"]) == 0
     assert main(["check-submission", str(sub), "--run", "--llm-base-url", server]) == 0     # an llm client is built and passed
@@ -242,15 +242,15 @@ def test_cli_check_and_annotate_and_check_submission(tmp_path, capsys, server):
 # ------------------------------------------------------------ submissions: every way to get the layout wrong
 def make(root, **over):
     files = {"labels.json": json.dumps({"a.jsonl": True, "b.jsonl": False}),
-             "verifier.py": "from argus_bench import Verdict\ndef verify(rollout, artifacts_dir, llm):\n    return Verdict(False)\n",
+             "verifier.py": "from argus_utils import Verdict\ndef verify(rollout, artifacts_dir, llm):\n    return Verdict(False)\n",
              "verifier-requirements.txt": ""}
     files.update(over)
     (root / "rollouts").mkdir(parents=True)
     for n in ("a.jsonl", "b.jsonl"):
         p = root / "rollouts" / n
-        argus_bench.record_to(p, library="x", **FULL)
-        argus_bench.log(MSGS, "ok", model="m", sampling={"temperature": 1})
-        argus_bench.stop()
+        argus_utils.record_to(p, library="x", **FULL)
+        argus_utils.log(MSGS, "ok", model="m", sampling={"temperature": 1})
+        argus_utils.stop()
     for name, content in files.items():
         if content is not None:
             (root / name).write_text(content)
@@ -282,14 +282,14 @@ def test_submission_warnings(tmp_path):
 def test_submission_with_two_models_warns(tmp_path):
     make(tmp_path)
     p = tmp_path / "rollouts" / "b.jsonl"
-    argus_bench.record_to(p, library="x", models={"m": FULL, "other": FULL})
-    argus_bench.log(MSGS, "ok", model="other", sampling={"temperature": 1})
-    argus_bench.stop()
+    argus_utils.record_to(p, library="x", models={"m": FULL, "other": FULL})
+    argus_utils.log(MSGS, "ok", model="other", sampling={"temperature": 1})
+    argus_utils.stop()
     assert any("several models" in w for w in check_submission(tmp_path)[1])
 
 
 def test_verifier_using_llm_without_an_endpoint_gets_none_and_a_warning(tmp_path):
-    make(tmp_path, **{"verifier.py": "from argus_bench import Verdict\ndef verify(rollout, artifacts_dir, llm):\n    return Verdict(llm is None)\n",
+    make(tmp_path, **{"verifier.py": "from argus_utils import Verdict\ndef verify(rollout, artifacts_dir, llm):\n    return Verdict(llm is None)\n",
                       "verifier_config.json": json.dumps({"model": "m", "revision": "a" * 40})})
     problems, warnings, report = check_submission(tmp_path, run=True, log=lambda *_: None)
     assert any("disagrees with labels.json" in p for p in problems) and any("llm=None" in w for w in warnings) and report["verifier_run"]["accuracy"] == 0.5
@@ -329,31 +329,31 @@ def test_explicit_close_of_streams(out):
 
 def test_check_warns_when_the_run_ends_right_after_a_tool_call(tmp_path):
     p = tmp_path / "t.jsonl"
-    argus_bench.record_to(p, library="x", **FULL)
-    argus_bench.log(MSGS, {"content": "", "tool_calls": [{"id": "1", "name": "bash", "arguments": "{}"}]}, model="m", sampling={"temperature": 1})
-    argus_bench.stop()
+    argus_utils.record_to(p, library="x", **FULL)
+    argus_utils.log(MSGS, {"content": "", "tool_calls": [{"id": "1", "name": "bash", "arguments": "{}"}]}, model="m", sampling={"temperature": 1})
+    argus_utils.stop()
     assert any("ends right after a tool call" in w for w in check(p)[1])
     q = tmp_path / "u.jsonl"                                                  # a run that ends with a final answer: no warning
-    argus_bench.record_to(q, library="x", **FULL)
-    argus_bench.log(MSGS, "final answer", model="m", sampling={"temperature": 1})
-    argus_bench.stop()
+    argus_utils.record_to(q, library="x", **FULL)
+    argus_utils.log(MSGS, "final answer", model="m", sampling={"temperature": 1})
+    argus_utils.stop()
     assert not any("tool call" in w for w in check(q)[1])
 
 
 def test_stop_writes_the_final_state_if_end_was_not_called(tmp_path):
     p = tmp_path / "s.jsonl"
-    argus_bench.record_to(p, library="x")
-    argus_bench.env_state(lambda: {"final": "state"})
-    argus_bench.log(MSGS, "ok", model="m")
-    argus_bench.stop()
-    argus_bench._end_at_exit()                                              # the interpreter-exit hook afterwards must not add another
-    argus_bench.env_state(None)
+    argus_utils.record_to(p, library="x")
+    argus_utils.env_state(lambda: {"final": "state"})
+    argus_utils.log(MSGS, "ok", model="m")
+    argus_utils.stop()
+    argus_utils._end_at_exit()                                              # the interpreter-exit hook afterwards must not add another
+    argus_utils.env_state(None)
     assert p.read_text().count('"end"') == 1 and load_rollout(p)["end"]["env_state"] == {"final": "state"}
     q = tmp_path / "t.jsonl"                                                # an explicit end() is not repeated by stop()
-    argus_bench.record_to(q, library="x")
-    argus_bench.env_state(lambda: {"final": "auto"})
-    argus_bench.log(MSGS, "ok", model="m")
-    argus_bench.end({"final": "explicit"})
-    argus_bench.stop()
-    argus_bench.env_state(None)
+    argus_utils.record_to(q, library="x")
+    argus_utils.env_state(lambda: {"final": "auto"})
+    argus_utils.log(MSGS, "ok", model="m")
+    argus_utils.end({"final": "explicit"})
+    argus_utils.stop()
+    argus_utils.env_state(None)
     assert q.read_text().count('"end"') == 1 and load_rollout(q)["end"]["env_state"] == {"final": "explicit"}

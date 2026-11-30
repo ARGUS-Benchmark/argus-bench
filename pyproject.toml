@@ -3,8 +3,8 @@ requires = ["hatchling>=1.21,<1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "argus-bench"
-version = "0.1.4"
+name = "argus-utils"
+version = "0.2.0"
 description = "Record every model call (what the model saw, what it said) of an agent run in one unified JSONL format, for any inference library."
 readme = "README.md"
 license = { text = "MIT" }
@@ -18,15 +18,15 @@ dependencies = []
 test = ["pytest", "openai"]
 
 [project.scripts]
-argus-bench = "argus_bench.cli:main"
+argus-utils = "argus_utils.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/argus_bench"]
+packages = ["src/argus_utils"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"argus_bench.pth" = "argus_bench.pth"
+"argus_utils.pth" = "argus_utils.pth"
 
 [project.urls]
-Homepage = "https://github.com/ARGUS-Benchmark/argus-bench"
-Source = "https://github.com/ARGUS-Benchmark/argus-bench"
-Issues = "https://github.com/ARGUS-Benchmark/argus-bench/issues"
+Homepage = "https://github.com/ARGUS-Benchmark/argus-utils"
+Source = "https://github.com/ARGUS-Benchmark/argus-utils"
+Issues = "https://github.com/ARGUS-Benchmark/argus-utils/issues"

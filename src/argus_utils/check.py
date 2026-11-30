@@ -99,6 +99,11 @@ def _read(path):
     return header, recs, end, notes
 
 
+def library_version(header):
+    """The argus-utils version that wrote a header. Files written before 0.2.0 call the key "argus_bench"; both are read."""
+    return header.get("argus_utils") or header.get("argus_bench")
+
+
 RUN_FIELDS = ("revision", "dtype", "quantization", "chat_template")
 
 
@@ -117,7 +122,7 @@ def _same(a, b):
 
 def check(path):
     """Returns (problems, warnings, info). Raises RolloutFormatError (a ValueError: 'file:line: what to fix') if the file is not
-    readable as rollout lines at all; `argus-bench check` and check_submission() report that as a problem."""
+    readable as rollout lines at all; `argus-utils check` and check_submission() report that as a problem."""
     return _check(path)
 
 
@@ -184,7 +189,7 @@ def _check(path):
     last = recs[-1].get("output") or {}
     if last.get("tool_calls") and end_state is None:
         warnings.append("the run ends right after a tool call: its result is in no record (results appear only as input of the next model call). "
-                        "If your verifier needs it, save it with argus_bench.end({...}) (this warning disappears once the file has an end state)")
+                        "If your verifier needs it, save it with argus_utils.end({...}) (this warning disappears once the file has an end state)")
     info = {"calls": len(recs), "models": sorted(m for m in models if m), "calls_extending_previous": ext,
             "calls_with_new_context (compaction / new thread)": other, "annotations": len(notes), "header": header}
     return problems, warnings, info

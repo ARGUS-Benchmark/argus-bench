@@ -1,6 +1,6 @@
 # What has been tested
 
-Tested means: run for real against the library or server, and the resulting file passed `argus-bench check` and contained the expected content.
+Tested means: run for real against the library or server, and the resulting file passed `argus-utils check` and contained the expected content.
 
 | way to run the model | route | status |
 |---|---|---|

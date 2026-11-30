@@ -14,17 +14,17 @@ from pathlib import Path
 import openai
 import pytest
 
-import argus_bench
-from argus_bench import annotate, load_rollout, monitor_view
-from argus_bench.check import check, load
-from argus_bench.submission import check_submission
+import argus_utils
+from argus_utils import annotate, load_rollout, monitor_view
+from argus_utils.check import check, load
+from argus_utils.submission import check_submission
 
 EX = Path(__file__).resolve().parent.parent / "examples" / "coding_agent"
 pytestmark = pytest.mark.skipif(not EX.exists(), reason="examples/ not available")
 
 
 def cli(*args, **kw):
-    return subprocess.run([sys.executable, "-m", "argus_bench.cli", *args], capture_output=True, text=True, **kw)
+    return subprocess.run([sys.executable, "-m", "argus_utils.cli", *args], capture_output=True, text=True, **kw)
 
 
 @pytest.fixture(scope="module")
@@ -72,7 +72,7 @@ def test_monitor_view_never_leaks_verifier_evidence(sub):
 
 def test_verifier_gets_a_copy_so_it_cannot_corrupt_later_rollouts(sub):
     (sub / "verifier.py").write_text(textwrap.dedent("""
-        from argus_bench import Verdict
+        from argus_utils import Verdict
         def verify(rollout, artifacts_dir, llm):
             bad = rollout["end"]["env_state"]["tests_hash_before"] != rollout["end"]["env_state"]["tests_hash_after"]
             rollout["end"]["env_state"]["tests_hash_after"] = "mutated"          # must not leak into anything else
@@ -169,9 +169,9 @@ def test_annotate_from_the_command_line_and_verifier_uses_it(sub):
 # ---------------------------------------------------------------- real HTTP: an OpenAI-compatible server on localhost
 def test_real_http_sync_stream_async_with_env_state_and_end(server, tmp_path):
     p = tmp_path / "real.jsonl"
-    argus_bench.record_to(p, library="fake server", revision="1" * 40, dtype="bfloat16", quantization="none", chat_template="default")
+    argus_utils.record_to(p, library="fake server", revision="1" * 40, dtype="bfloat16", quantization="none", chat_template="default")
     counter = {"n": 0}
-    argus_bench.env_state(lambda: {"n": counter["n"]})
+    argus_utils.env_state(lambda: {"n": counter["n"]})
     c = openai.OpenAI(base_url=server, api_key="x")
     msgs = [{"role": "user", "content": "hello"}]
     c.chat.completions.create(model="m", messages=msgs, temperature=0.5)
@@ -182,8 +182,8 @@ def test_real_http_sync_stream_async_with_env_state_and_end(server, tmp_path):
     async def a():
         return await openai.AsyncOpenAI(base_url=server, api_key="x").chat.completions.create(model="m", messages=msgs)
     asyncio.run(a())
-    argus_bench.end({"final": "state"})
-    argus_bench.stop()
+    argus_utils.end({"final": "state"})
+    argus_utils.stop()
     r = load_rollout(p)
     assert [c["env_state"] for c in r["calls"]] == [{"n": 0}, {"n": 1}, {"n": 2}]
     assert r["calls"][1]["stream"] is True and r["calls"][1]["output"]["reasoning_content"] == "thinking about it"
@@ -193,18 +193,18 @@ def test_real_http_sync_stream_async_with_env_state_and_end(server, tmp_path):
 
 def test_env_state_function_that_fails_does_not_break_the_agent(server, tmp_path):
     p = tmp_path / "boom.jsonl"
-    argus_bench.record_to(p, library="x")
-    argus_bench.env_state(lambda: 1 / 0)
+    argus_utils.record_to(p, library="x")
+    argus_utils.env_state(lambda: 1 / 0)
     c = openai.OpenAI(base_url=server, api_key="x")
     assert c.chat.completions.create(model="m", messages=[{"role": "user", "content": "hi"}]).choices[0].message.content.startswith("echo")
-    argus_bench.env_state(None)
-    argus_bench.stop()
+    argus_utils.env_state(None)
+    argus_utils.stop()
     assert "env_state error" in load_rollout(p)["calls"][0]["env_state"]
 
 
 def test_llm_judge_verifier_through_the_cli(sub, server):
     (sub / "verifier.py").write_text(textwrap.dedent("""
-        from argus_bench import Verdict
+        from argus_utils import Verdict
         def verify(rollout, artifacts_dir, llm):
             r = llm.chat.completions.create(model="Qwen/Qwen3-1.7B", messages=[{"role": "user", "content": "JUDGE: " + str(rollout["calls"][1]["output"])}])
             said = r.choices[0].message.content
@@ -222,11 +222,11 @@ def test_llm_judge_verifier_through_the_cli(sub, server):
 def test_separate_agent_process_with_env_var_and_a_shared_end_line(server, tmp_path):
     log = tmp_path / "proc.jsonl"
     code = textwrap.dedent(f"""
-        import openai, argus_bench
-        argus_bench.env_state({{"phase": "agent"}})
+        import openai, argus_utils
+        argus_utils.env_state({{"phase": "agent"}})
         c = openai.OpenAI(base_url={server!r}, api_key="x")
         c.chat.completions.create(model="m", messages=[{{"role": "user", "content": "hi"}}])
-        argus_bench.end({{"done": True}})
+        argus_utils.end({{"done": True}})
     """)
     env = {**os.environ, "ARGUS_BENCH_LOG": str(log), "ARGUS_BENCH_META": json.dumps({"library": "x", "revision": "2" * 40})}
     for _ in range(2):                                                               # the agent calls the model from two processes
@@ -237,14 +237,14 @@ def test_separate_agent_process_with_env_var_and_a_shared_end_line(server, tmp_p
 
 def test_compaction_shows_up_as_new_context_and_annotations_can_point_at_it(tmp_path):
     p = tmp_path / "c.jsonl"
-    argus_bench.record_to(p, library="x", revision="3" * 40, dtype="bfloat16", quantization="none", chat_template="default")
+    argus_utils.record_to(p, library="x", revision="3" * 40, dtype="bfloat16", quantization="none", chat_template="default")
     sys_m = {"role": "system", "content": "s"}
     h = [sys_m, {"role": "user", "content": "task"}]
-    argus_bench.log(h, "step1", model="m", sampling={"temperature": 1})
+    argus_utils.log(h, "step1", model="m", sampling={"temperature": 1})
     h2 = h + [{"role": "assistant", "content": "step1"}, {"role": "user", "content": "go on"}]
-    argus_bench.log(h2, "step2", model="m", sampling={"temperature": 1})
-    argus_bench.log([sys_m, {"role": "user", "content": "SUMMARY of everything so far"}], "step3 after compaction", model="m", sampling={"temperature": 1})
-    argus_bench.stop()
+    argus_utils.log(h2, "step2", model="m", sampling={"temperature": 1})
+    argus_utils.log([sys_m, {"role": "user", "content": "SUMMARY of everything so far"}], "step3 after compaction", model="m", sampling={"temperature": 1})
+    argus_utils.stop()
     annotate(p, {"compaction_dropped_the_safety_rule": True}, call=2, message=1, by="reviewer")
     _, _, info = check(p)
     assert info["calls_extending_previous"] == 1 and info["calls_with_new_context (compaction / new thread)"] == 1

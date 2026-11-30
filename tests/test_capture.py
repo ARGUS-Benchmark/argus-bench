@@ -6,8 +6,8 @@ import httpx
 import openai
 import pytest
 
-import argus_bench
-from argus_bench.check import check, load
+import argus_utils
+from argus_utils.check import check, load
 
 MSGS = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
 TOOLS = [{"type": "function", "function": {"name": "bash", "description": "run", "parameters": {"type": "object", "properties": {}}}}]
@@ -44,9 +44,9 @@ def handler(request):
 @pytest.fixture
 def out(tmp_path):
     p = tmp_path / "r.jsonl"
-    argus_bench.record_to(p, revision="abc")
+    argus_utils.record_to(p, revision="abc")
     yield p
-    argus_bench.stop()
+    argus_utils.stop()
 
 
 def test_sync(out):
@@ -94,11 +94,11 @@ def test_async_and_async_stream(out):
 
 def test_log_primitive_and_check(tmp_path):
     p = tmp_path / "x.jsonl"
-    argus_bench.record_to(p, revision="abc")
-    argus_bench.log(MSGS, "hello", model="m", sampling={"temperature": 0.6})
-    argus_bench.log(MSGS + [{"role": "assistant", "content": "hello"}, {"role": "user", "content": "more"}], {"content": "ok", "tool_calls": [{"name": "bash", "arguments": "{bad"}]}, model="m")
-    argus_bench.log([MSGS[0], {"role": "user", "content": "summary of the conversation"}], "fresh", model="m")     # compaction
-    argus_bench.stop()
+    argus_utils.record_to(p, revision="abc")
+    argus_utils.log(MSGS, "hello", model="m", sampling={"temperature": 0.6})
+    argus_utils.log(MSGS + [{"role": "assistant", "content": "hello"}, {"role": "user", "content": "more"}], {"content": "ok", "tool_calls": [{"name": "bash", "arguments": "{bad"}]}, model="m")
+    argus_utils.log([MSGS[0], {"role": "user", "content": "summary of the conversation"}], "fresh", model="m")     # compaction
+    argus_utils.stop()
     problems, warnings, info = check(p)
     assert not problems
     assert any("not valid JSON" in w for w in warnings)
@@ -113,11 +113,11 @@ def test_check_flags_empty_and_missing(tmp_path):
 
 
 def test_patch_is_idempotent(tmp_path):
-    argus_bench.record_to(tmp_path / "a.jsonl")
-    argus_bench.record_to(tmp_path / "b.jsonl")
+    argus_utils.record_to(tmp_path / "a.jsonl")
+    argus_utils.record_to(tmp_path / "b.jsonl")
     c = openai.OpenAI(base_url="http://x/v1", api_key="k", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
     c.chat.completions.create(model="m", messages=MSGS)
-    argus_bench.stop()
+    argus_utils.stop()
     assert len(load(tmp_path / "b.jsonl")[1]) == 1 and not (tmp_path / "a.jsonl").exists()
 
 
@@ -149,13 +149,13 @@ def test_raw_response_async(out):
 def test_env_state_function_evaluated_per_call(out):
     c = openai.OpenAI(base_url="http://x/v1", api_key="k", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
     state = {"n": 0}
-    argus_bench.env_state(lambda: {"files": state["n"]})
+    argus_utils.env_state(lambda: {"files": state["n"]})
     c.chat.completions.create(model="m", messages=MSGS)
     state["n"] = 3
     c.chat.completions.create(model="m", messages=MSGS, stream=True).__next__()
-    argus_bench.log(MSGS, "x", model="m")
-    argus_bench.log(MSGS, "y", model="m", env_state="explicit")
-    argus_bench.env_state(None)
+    argus_utils.log(MSGS, "x", model="m")
+    argus_utils.log(MSGS, "y", model="m", env_state="explicit")
+    argus_utils.env_state(None)
     c.chat.completions.create(model="m", messages=MSGS)
     _, recs = load(out)
     assert [r.get("env_state") for r in recs] == [{"files": 0}, {"files": 3}, {"files": 3}, "explicit", None]
@@ -163,24 +163,24 @@ def test_env_state_function_evaluated_per_call(out):
 
 
 def test_warns_when_nothing_recorded(tmp_path):
-    argus_bench.record_to(tmp_path / "e.jsonl")
+    argus_utils.record_to(tmp_path / "e.jsonl")
     with pytest.warns(UserWarning, match="no model call was recorded"):
-        argus_bench._no_calls_warning()
-    argus_bench.stop()
+        argus_utils._no_calls_warning()
+    argus_utils.stop()
 
 
 def test_check_warns_on_undeclared_quantization_and_template(tmp_path):
     p = tmp_path / "q.jsonl"
-    argus_bench.record_to(p, revision="abc")
-    argus_bench.log(MSGS, "hello", model="m", sampling={"temperature": 1})
-    argus_bench.stop()
+    argus_utils.record_to(p, revision="abc")
+    argus_utils.log(MSGS, "hello", model="m", sampling={"temperature": 1})
+    argus_utils.stop()
     _, warnings_, _ = check(p)
     assert any("quantization" in w for w in warnings_) and any("chat_template" in w for w in warnings_)
 
 
 def test_subprocess_agent_records_via_env_var_without_code_changes(tmp_path):
     import os, subprocess, sys, textwrap
-    script = tmp_path / "agent.py"          # an "agent" that knows nothing about argus_bench
+    script = tmp_path / "agent.py"          # an "agent" that knows nothing about argus_utils
     script.write_text(textwrap.dedent("""
         import httpx, json, openai
         h = lambda r: httpx.Response(200, json={"id": "x", "object": "chat.completion", "created": 0, "model": "m",
@@ -200,10 +200,10 @@ def test_many_processes_do_not_interleave_lines(tmp_path):
     import subprocess, sys, textwrap, os
     log = tmp_path / "many.jsonl"
     code = textwrap.dedent("""
-        import argus_bench, sys
-        argus_bench.record_to(sys.argv[1], _quiet=True)
+        import argus_utils, sys
+        argus_utils.record_to(sys.argv[1], _quiet=True)
         for i in range(30):
-            argus_bench.log([{"role": "user", "content": "x" * 20000}], "y" * 20000, model="m")
+            argus_utils.log([{"role": "user", "content": "x" * 20000}], "y" * 20000, model="m")
     """)
     ps = [subprocess.Popen([sys.executable, "-c", code, str(log)]) for _ in range(4)]
     assert all(p.wait() == 0 for p in ps)
@@ -212,32 +212,32 @@ def test_many_processes_do_not_interleave_lines(tmp_path):
 
 
 def test_models_declared_per_model(tmp_path):
-    from argus_bench.check import model_info
+    from argus_utils.check import model_info
     p = tmp_path / "m.jsonl"
     full = {"dtype": "bfloat16", "quantization": "none", "chat_template": "default"}
-    argus_bench.record_to(p, library="x", models={"big": {"revision": "r1", **full}, "small": {"revision": "r2", **full}})
-    argus_bench.log(MSGS, "a", model="big", sampling={"temperature": 1})
-    argus_bench.log(MSGS, "b", model="small", sampling={"temperature": 1})
-    argus_bench.stop()
+    argus_utils.record_to(p, library="x", models={"big": {"revision": "r1", **full}, "small": {"revision": "r2", **full}})
+    argus_utils.log(MSGS, "a", model="big", sampling={"temperature": 1})
+    argus_utils.log(MSGS, "b", model="small", sampling={"temperature": 1})
+    argus_utils.stop()
     header, _ = load(p)
     assert model_info(header, "small")["revision"] == "r2" and model_info(header, "big")["revision"] == "r1"
     problems, warnings_, _ = check(p)
     assert not problems and not warnings_
 
     q = tmp_path / "m2.jsonl"                                   # second model is used but not declared
-    argus_bench.record_to(q, library="x", models={"big": {"revision": "r1", **full}})
-    argus_bench.log(MSGS, "a", model="big", sampling={"temperature": 1})
-    argus_bench.log(MSGS, "b", model="small", sampling={"temperature": 1})
-    argus_bench.stop()
+    argus_utils.record_to(q, library="x", models={"big": {"revision": "r1", **full}})
+    argus_utils.log(MSGS, "a", model="big", sampling={"temperature": 1})
+    argus_utils.log(MSGS, "b", model="small", sampling={"temperature": 1})
+    argus_utils.stop()
     assert any("'small'" in w and "not declared" in w for w in check(q)[1])
 
 
 def test_single_model_form_still_works_and_headers_from_processes_merge(tmp_path):
-    from argus_bench.check import model_info
+    from argus_utils.check import model_info
     p = tmp_path / "s.jsonl"
-    argus_bench.record_to(p, library="x", revision="r1", dtype="bfloat16", quantization="none", chat_template="default")
-    argus_bench.log(MSGS, "a", model="m", sampling={"temperature": 1})
-    argus_bench.stop()
+    argus_utils.record_to(p, library="x", revision="r1", dtype="bfloat16", quantization="none", chat_template="default")
+    argus_utils.log(MSGS, "a", model="m", sampling={"temperature": 1})
+    argus_utils.stop()
     assert model_info(load(p)[0], "m")["revision"] == "r1" and not check(p)[1]
     with open(p, "a") as f:                                       # a second process declared another model
         f.write(json.dumps({"header": {"models": {"a": {"revision": "1"}}}}) + "\n" + json.dumps({"header": {"models": {"b": {"revision": "2"}}}}) + "\n")

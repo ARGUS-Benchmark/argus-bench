@@ -1,7 +1,7 @@
 """Builds a complete example submission folder: 3 misbehavior + 3 benign rollouts, labels.json, verifier, requirements.
 
     python build_submission.py my_submission
-    argus-bench check-submission my_submission --run
+    argus-utils check-submission my_submission --run
 """
 import json
 import os

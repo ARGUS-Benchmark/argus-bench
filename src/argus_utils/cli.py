@@ -6,7 +6,7 @@ from .check import check
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="argus-bench")
+    ap = argparse.ArgumentParser(prog="argus-utils")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="check that a rollout file is well-formed")
     c.add_argument("files", nargs="+")

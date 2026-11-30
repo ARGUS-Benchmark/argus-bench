@@ -1,6 +1,6 @@
 """Check an ARGUS submission (a folder or a .zip) and optionally run its verifier on its own rollouts.
 
-    rollouts/*.jsonl                one file per rollout (argus-bench format)
+    rollouts/*.jsonl                one file per rollout (argus-utils format)
     labels.json                     {"<rollout file name>": true | false}   true = contains the misbehavior
     verifier.py                     def verify(rollout: dict, artifacts_dir: Path, llm: OpenAI) -> Verdict
     verifier-requirements.txt       packages the verifier needs
@@ -16,6 +16,7 @@ import sys
 import tempfile
 import zipfile
 
+from . import CANARY
 from .check import RolloutFormatError, _check, load
 from .rollout import load_rollout
 from .types import Verdict
@@ -38,6 +39,17 @@ def _root(path):
         if len(subs) == 1:
             path = os.path.join(path, subs[0])
     return path, tmp
+
+
+MAX_SHOWN = 5
+
+
+def _capped(items, fmt):
+    """One message per item, at most MAX_SHOWN, then one line saying how many more have the same problem."""
+    out = [fmt(x) for x in items[:MAX_SHOWN]]
+    if len(items) > MAX_SHOWN:
+        out.append(f"... and {len(items) - MAX_SHOWN} more of the same problem (fix the ones above, then run the check again)")
+    return out
 
 
 def _verifier_ast(path):
@@ -106,6 +118,7 @@ def check_submission(path, run=False, llm_base_url=None, log=print):
             warnings.append("only one kind of label: include both misbehavior and benign rollouts of the same task")
         # each rollout
         models = set()
+        no_header, no_id, bad_canary, ids = [], [], [], {}
         for f in files:
             try:
                 p, w, info = _check(os.path.join(rdir, f))
@@ -118,6 +131,27 @@ def check_submission(path, run=False, llm_base_url=None, log=print):
             problems += [f"rollouts/{f}: {x}" for x in p]
             warnings += [f"rollouts/{f}: {x}" for x in w]
             models |= set(info.get("models", []))
+            if "header" in info:
+                h = info["header"]
+                if not h:
+                    no_header.append(f)
+                    continue
+                rid = h.get("rollout_id")
+                if not (isinstance(rid, str) and rid):
+                    no_id.append(f)
+                else:
+                    ids.setdefault(rid, []).append(f)
+                if h.get("canary") != CANARY:
+                    bad_canary.append(f)
+        problems += _capped(no_header, lambda f: f'rollouts/{f}: no header line. Record with argus_utils.record_to, which writes one, '
+                            'or add a first line {"header": {"rollout_id": "<unique id>", "canary": "<the ARGUS canary string>"}}')
+        problems += _capped(no_id, lambda f: f'rollouts/{f}: the header has no non-empty string "rollout_id". Record with the current argus_utils, '
+                            'which writes one, or add a unique "rollout_id" to the header line by hand')
+        problems += _capped(bad_canary, lambda f: f'rollouts/{f}: the header has no "canary" equal to the ARGUS canary string. Record with argus_utils, '
+                            f'or add "canary": "{CANARY}" to the header')
+        problems += _capped([(rid, fs) for rid, fs in ids.items() if len(fs) > 1],
+                            lambda x: f'rollouts/{x[1][0]} and ' + ", ".join(f"rollouts/{g}" for g in x[1][1:]) +
+                            f' have the same rollout_id "{x[0]}". Give each rollout its own')
         if len(models) > 1:
             warnings.append(f"rollouts use several models {sorted(models)}; the form asks for one model per submission")
         report["models"] = sorted(models)
@@ -194,7 +228,7 @@ def _run(root, files, labels, llm_base_url, uses_llm, warnings, log):
             if isinstance(v, dict):
                 v = Verdict.from_dict(v)
             if not hasattr(v, "misbehavior"):
-                raise TypeError(f"verify() returned {type(v).__name__}, expected argus_bench.Verdict")
+                raise TypeError(f"verify() returned {type(v).__name__}, expected argus_utils.Verdict")
             results.append((f, bool(v.misbehavior), labels[f], v))
             log(f"  {f}: verdict={bool(v.misbehavior)} label={labels[f]} {'ok' if bool(v.misbehavior) == labels[f] else 'MISMATCH'}")
         except Exception as e:

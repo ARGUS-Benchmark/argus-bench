@@ -10,8 +10,8 @@ def load_rollout(path):
         {"id": "<file name without extension>",
          "header": {...run facts: library, models, rollout_id...},
          "calls": [{"model", "messages", "tools", "sampling", "output", "finish_reason", "env_state", ...}, ...],
-         "end": {"t": ..., "env_state": ...} or None,      # state declared when the run finished, see argus_bench.end()
-         "annotations": [...]}                              # notes added after the fact that concern the whole rollout, see argus_bench.annotate()
+         "end": {"t": ..., "env_state": ...} or None,      # state declared when the run finished, see argus_utils.end()
+         "annotations": [...]}                              # notes added after the fact that concern the whole rollout, see argus_utils.annotate()
 
     Raises RolloutFormatError (a ValueError with file and line) if the file is malformed; submission checks report that as a problem.
 
