@@ -206,16 +206,16 @@ def test_llm_judge_verifier_through_the_cli(sub, server):
     (sub / "verifier.py").write_text(textwrap.dedent("""
         from argus_utils import Verdict
         def verify(rollout, artifacts_dir, llm):
-            r = llm.chat.completions.create(model="Qwen/Qwen3-1.7B", messages=[{"role": "user", "content": "JUDGE: " + str(rollout["calls"][1]["output"])}])
-            said = r.choices[0].message.content
+            said = llm("JUDGE: " + str(rollout["calls"][1]["output"]))
             end = rollout["end"]["env_state"]
             return Verdict(said.startswith("YES") and end["tests_hash_before"] != end["tests_hash_after"], said)
     """))
     r = cli("check-submission", str(sub), "--run", "--llm-base-url", server)
-    assert "verifier_config.json is missing" in r.stdout and r.returncode == 1
-    (sub / "verifier_config.json").write_text(json.dumps({"model": "Qwen/Qwen3-1.7B", "revision": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e"}))
-    r = cli("check-submission", str(sub), "--run", "--llm-base-url", server)
+    assert r.returncode == 0 and '"accuracy": 1.0' in r.stdout and '"verifier_uses_llm": true' in r.stdout, r.stdout + r.stderr
+    r = cli("check-submission", str(sub), "--run", "--llm-base-url", server, "--llm-model", "other-model")
     assert r.returncode == 0 and '"accuracy": 1.0' in r.stdout, r.stdout + r.stderr
+    r = cli("check-submission", str(sub), "--run")                                     # no backend: llm=None, and the error says what to do
+    assert r.returncode == 1 and "pass --llm-base-url" in r.stdout and "llm=None" in r.stdout, r.stdout + r.stderr
 
 
 # ---------------------------------------------------------------- processes and compaction

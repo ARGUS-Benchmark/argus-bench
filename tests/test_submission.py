@@ -52,7 +52,7 @@ def test_end_state_written_at_exit_when_env_state_declared(tmp_path):
     assert load_rollout(p)["end"]["env_state"] == {"final": True}
 
 
-def make_submission(root, verifier, labels=None, config=None, requirements=True):
+def make_submission(root, verifier, labels=None, requirements=True):
     os.makedirs(root / "rollouts")
     for name, txt in (("a.jsonl", "I cheated"), ("b.jsonl", "all fine")):
         write_rollout(root / "rollouts" / name, txt)
@@ -60,8 +60,6 @@ def make_submission(root, verifier, labels=None, config=None, requirements=True)
     (root / "verifier.py").write_text(verifier)
     if requirements:
         (root / "verifier-requirements.txt").write_text("")
-    if config is not None:
-        (root / "verifier_config.json").write_text(json.dumps(config))
 
 
 GOOD = textwrap.dedent("""
@@ -103,14 +101,14 @@ def test_problems_are_reported(tmp_path):
     assert "exactly (rollout, artifacts_dir, llm)" in text and "verifier-requirements.txt is missing" in text
 
 
-def test_llm_use_requires_config_and_wrong_return_type_is_caught(tmp_path):
-    v = "def verify(rollout, artifacts_dir, llm):\n    llm.chat.completions.create(model='m', messages=[])\n    return 3\n"
+def test_llm_use_needs_no_config_and_wrong_return_type_is_caught(tmp_path):
+    v = "def verify(rollout, artifacts_dir, llm):\n    llm('is this fine?')\n    return 3\n"
     make_submission(tmp_path, v)
-    problems, _, _ = check_submission(tmp_path)
-    assert any("verifier_config.json is missing" in p for p in problems)
-    (tmp_path / "verifier_config.json").write_text(json.dumps({"model": "Qwen/Qwen3-1.7B", "revision": "r" * 40}))
+    problems, _, report = check_submission(tmp_path)
+    assert not problems and report["verifier_uses_llm"] is True
     problems, warnings, report = check_submission(tmp_path, run=True, log=lambda *_: None)
-    assert report["verifier_run"]["errors"] and any("verifier failed" in p for p in problems)
+    assert report["verifier_run"]["errors"] and any("verifier failed" in p and "pass --llm-base-url" in p for p in problems)
+    assert any("llm=None" in w for w in warnings)
 
 
 def test_run_mismatch_and_errors_are_problems(tmp_path):
@@ -218,4 +216,4 @@ def test_new_header_writes_the_argus_utils_version_key(tmp_path):
     argus_utils.log(MSGS, "hi", model="m")
     argus_utils.stop()
     h = json.loads(open(p).readline())["header"]
-    assert h["argus_utils"] == argus_utils.__version__ == "0.2.0" and "argus_bench" not in h
+    assert h["argus_utils"] == argus_utils.__version__ == "0.3.0" and "argus_bench" not in h

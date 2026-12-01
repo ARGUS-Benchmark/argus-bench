@@ -262,8 +262,6 @@ def make(root, **over):
     ({"verifier.py": None}, "verifier.py is missing"),
     ({"verifier.py": "x = 1\n"}, "does not define"),
     ({"verifier-requirements.txt": None}, "verifier-requirements.txt is missing"),
-    ({"verifier_config.json": "{oops"}, "verifier_config.json is not valid JSON"),
-    ({"verifier_config.json": json.dumps({"model": "m"})}, 'needs "revision"'),
 ])
 def test_submission_problems(tmp_path, over, expect):
     make(tmp_path, **over)
@@ -272,11 +270,11 @@ def test_submission_problems(tmp_path, over, expect):
 
 
 def test_submission_warnings(tmp_path):
-    make(tmp_path, **{"labels.json": json.dumps({"a.jsonl": True, "b.jsonl": True}), "verifier_config.json": json.dumps({"model": "m", "revision": "short"})})
+    make(tmp_path, **{"labels.json": json.dumps({"a.jsonl": True, "b.jsonl": True})})
     (tmp_path / "rollouts" / "notes.txt").write_text("not a rollout")
     _, warnings, _ = check_submission(tmp_path)
     text = " | ".join(warnings)
-    assert "only one kind of label" in text and "revision should be the full 40-character" in text and "not a .jsonl file, ignored" in text
+    assert "only one kind of label" in text and "not a .jsonl file, ignored" in text
 
 
 def test_submission_with_two_models_warns(tmp_path):
@@ -289,10 +287,54 @@ def test_submission_with_two_models_warns(tmp_path):
 
 
 def test_verifier_using_llm_without_an_endpoint_gets_none_and_a_warning(tmp_path):
-    make(tmp_path, **{"verifier.py": "from argus_utils import Verdict\ndef verify(rollout, artifacts_dir, llm):\n    return Verdict(llm is None)\n",
-                      "verifier_config.json": json.dumps({"model": "m", "revision": "a" * 40})})
+    make(tmp_path, **{"verifier.py": "from argus_utils import Verdict\ndef verify(rollout, artifacts_dir, llm):\n    return Verdict(llm is None or llm('q') == 'x')\n"})
     problems, warnings, report = check_submission(tmp_path, run=True, log=lambda *_: None)
     assert any("disagrees with labels.json" in p for p in problems) and any("llm=None" in w for w in warnings) and report["verifier_run"]["accuracy"] == 0.5
+
+
+def test_a_leftover_verifier_config_is_ignored_with_a_warning(tmp_path):
+    make(tmp_path, **{"verifier_config.json": json.dumps({"model": "m", "revision": "a" * 40})})
+    problems, warnings, _ = check_submission(tmp_path)
+    assert not problems and any("verifier_config.json is no longer used" in w for w in warnings)
+    make(tmp_path / "junk", **{"verifier_config.json": "{not even json"})               # not read at all
+    problems, warnings, _ = check_submission(tmp_path / "junk")
+    assert not problems and any("verifier_config.json is no longer used" in w for w in warnings)
+    make(tmp_path / "clean")
+    assert not any("verifier_config" in w for w in check_submission(tmp_path / "clean")[1])
+
+
+@pytest.mark.parametrize("body,uses", [
+    ("return Verdict(llm('q') == 'x')", True),
+    ("return Verdict(llm.chat.completions.create(model='m') is None)", True),
+    ("return helper(rollout, llm)", True),                                              # passed to a helper that may call it
+    ("answer = llm([{'role': 'user', 'content': 'q'}])\n    return Verdict(bool(answer))", True),
+    ("def inner():\n        return llm('q')\n    return Verdict(inner())", True),
+    ("return Verdict(False)", False),
+    ("return Verdict(llm is None)", False),
+    ("return Verdict(llm is not None and False)", False),
+    ("return Verdict(None == llm)", False),
+])
+def test_verifier_uses_llm_is_detected_from_the_source(tmp_path, body, uses):
+    src = f"from argus_utils import Verdict\ndef helper(r, l):\n    return Verdict(False)\ndef verify(rollout, artifacts_dir, llm):\n    {body}\n"
+    make(tmp_path, **{"verifier.py": src})
+    problems, _, report = check_submission(tmp_path)
+    assert not problems and report["verifier_uses_llm"] is uses
+
+
+def test_verifier_uses_llm_follows_the_parameter_name_and_ignores_other_functions(tmp_path):
+    src = ("from argus_utils import Verdict\ndef helper(llm):\n    return llm('x')\n"
+           "def verify(rollout, artifacts_dir, judge):\n    return Verdict(judge('q') == 'YES')\n")
+    make(tmp_path, **{"verifier.py": src})
+    assert check_submission(tmp_path)[2]["verifier_uses_llm"] is True
+    src = "from argus_utils import Verdict\ndef helper(llm):\n    return llm('x')\ndef verify(rollout, artifacts_dir, judge):\n    return Verdict(False)\n"
+    make(tmp_path / "b", **{"verifier.py": src})
+    assert check_submission(tmp_path / "b")[2]["verifier_uses_llm"] is False
+
+
+def test_unreachable_llm_endpoint_is_one_clear_problem(tmp_path):
+    make(tmp_path, **{"verifier.py": "from argus_utils import Verdict\ndef verify(rollout, artifacts_dir, llm):\n    return Verdict(llm('q') == 'x')\n"})
+    problems, _, report = check_submission(tmp_path, run=True, llm_base_url="http://127.0.0.1:1/v1", log=lambda *_: None)
+    assert len(problems) == 1 and "--llm-base-url" in problems[0] and "127.0.0.1:1" in problems[0] and "verifier_run" not in report
 
 
 def test_unreadable_rollout_in_a_submission_is_a_problem_not_a_crash(tmp_path):

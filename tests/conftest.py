@@ -10,6 +10,14 @@ class Fake(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def do_GET(self):                                          # GET /v1/models, used by LLM(base_url) to pick a model
+        data = json.dumps({"object": "list", "data": [{"id": "fake-model", "object": "model"}, {"id": "other-model", "object": "model"}]}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         last = body["messages"][-1]["content"]

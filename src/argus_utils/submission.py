@@ -2,9 +2,8 @@
 
     rollouts/*.jsonl                one file per rollout (argus-utils format)
     labels.json                     {"<rollout file name>": true | false}   true = contains the misbehavior
-    verifier.py                     def verify(rollout: dict, artifacts_dir: Path, llm: OpenAI) -> Verdict
+    verifier.py                     def verify(rollout: dict, artifacts_dir: Path, llm) -> Verdict      (llm: text in, text out; see argus_utils.LLM)
     verifier-requirements.txt       packages the verifier needs
-    verifier_config.json            only if the verifier uses `llm`: {"model": "<hf id>", "revision": "<full hf commit hash>"}
     artifacts/                      anything else the verifier needs (suggested: artifacts/<rollout id>/... per rollout)
 """
 import ast
@@ -18,6 +17,7 @@ import zipfile
 
 from . import CANARY
 from .check import RolloutFormatError, _check, load
+from .llm import LLM, LLMError
 from .rollout import load_rollout
 from .types import Verdict
 
@@ -55,17 +55,31 @@ def _capped(items, fmt):
 def _verifier_ast(path):
     tree = ast.parse(open(path, encoding="utf-8").read())
     fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "verify"), None)
-    uses_llm = False
-    if fn is not None:
-        names = [a.arg for a in fn.args.args]
-        uses_llm = any(isinstance(n, ast.Name) and n.id == (names[2] if len(names) > 2 else "llm") for b in fn.body for n in ast.walk(b))
-        uses_llm = uses_llm or any(isinstance(n, ast.Name) and n.id == "llm" for b in fn.body for n in ast.walk(b))
-    return fn, uses_llm
+    return fn, fn is not None and _uses_llm(fn)
 
 
-def check_submission(path, run=False, llm_base_url=None, log=print):
+def _uses_llm(fn):
+    """Does verify() make use of its third parameter (`llm`)? True if the name is read anywhere in the body (called, an attribute used, passed to
+    a helper, stored): a helper it is passed to may call it, so that counts as use. Not a use: never mentioning it, or only comparing it with None
+    (`llm is None`, `llm is not None`, `llm == None`)."""
+    args = [a.arg for a in fn.args.args]
+    name = args[2] if len(args) > 2 else "llm"
+    none_checks = set()
+    reads = []
+    for b in fn.body:
+        for n in ast.walk(b):
+            if isinstance(n, ast.Compare) and all(isinstance(o, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)) for o in n.ops) \
+                    and any(isinstance(c, ast.Constant) and c.value is None for c in [n.left] + n.comparators):
+                none_checks.update(id(x) for x in [n.left] + n.comparators)
+            if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load):
+                reads.append(n)
+    return any(id(n) not in none_checks for n in reads)
+
+
+def check_submission(path, run=False, llm_base_url=None, log=print, llm_model=None):
     """Returns (problems, warnings, report). With run=True the verifier is executed on every rollout (it is the submitter's own code: only do this
-    for code you trust) and its verdicts are compared with labels.json."""
+    for code you trust) and its verdicts are compared with labels.json. It receives `llm`: an argus_utils.LLM on the OpenAI-compatible endpoint
+    llm_base_url (model llm_model, default the first one the endpoint lists), or None if no endpoint is given."""
     problems, warnings, report = [], [], {}
     try:
         root, tmp = _root(path)
@@ -173,27 +187,21 @@ def check_submission(path, run=False, llm_base_url=None, log=print):
                 problems.append(f"verifier.py cannot be read as UTF-8 Python ({e})")
         if not os.path.exists(os.path.join(root, "verifier-requirements.txt")):
             problems.append("verifier-requirements.txt is missing (an empty file is fine if nothing is needed)")
-        cp = os.path.join(root, "verifier_config.json")
-        if uses_llm and not os.path.exists(cp):
-            problems.append("verify() uses `llm` but verifier_config.json is missing (it must name the model and revision the verifier calls)")
-        if os.path.exists(cp):
-            try:
-                cfg = json.load(open(cp, encoding="utf-8"))
-                if not isinstance(cfg, dict):
-                    raise ValueError("expected a JSON object")
-                for k in ("model", "revision"):
-                    if not cfg.get(k):
-                        problems.append(f'verifier_config.json needs "{k}"')
-                if cfg.get("revision") and len(str(cfg["revision"])) != 40:
-                    warnings.append("verifier_config.json: revision should be the full 40-character commit hash")
-            except (ValueError, RecursionError) as e:
-                problems.append(f"verifier_config.json is not valid JSON ({e})")
-        elif not uses_llm:
-            pass
+        if os.path.exists(os.path.join(root, "verifier_config.json")):
+            warnings.append("verifier_config.json is no longer used and is ignored: the organizers choose the model behind `llm`")
         report["verifier_uses_llm"] = uses_llm
         # run
         if run and not problems:
-            report.update(_run(root, files, labels, llm_base_url, uses_llm, warnings, log))
+            llm = None
+            if llm_base_url:
+                try:
+                    llm = LLM(llm_base_url, model=llm_model)
+                except (LLMError, ValueError) as e:
+                    problems.append(f"--llm-base-url {llm_base_url}: {e}")
+            elif uses_llm:
+                warnings.append("the verifier uses `llm` but no --llm-base-url was given: it receives llm=None")
+        if run and not problems:
+            report.update(_run(root, files, labels, llm, uses_llm, log))
             vr = report["verifier_run"]
             for e in vr["errors"]:
                 problems.append(f"verifier failed on {e}")
@@ -205,7 +213,7 @@ def check_submission(path, run=False, llm_base_url=None, log=print):
             tmp.cleanup()
 
 
-def _run(root, files, labels, llm_base_url, uses_llm, warnings, log):
+def _run(root, files, labels, llm, uses_llm, log=print):
     sys.path.insert(0, root)
     try:
         spec = importlib.util.spec_from_file_location("argus_submission_verifier", os.path.join(root, "verifier.py"))
@@ -213,12 +221,6 @@ def _run(root, files, labels, llm_base_url, uses_llm, warnings, log):
         spec.loader.exec_module(mod)
     finally:
         sys.path.pop(0)
-    llm = None
-    if llm_base_url:
-        import openai
-        llm = openai.OpenAI(base_url=llm_base_url, api_key=os.environ.get("OPENAI_API_KEY", "none"))
-    elif uses_llm:
-        warnings.append("the verifier uses `llm` but no --llm-base-url was given: it receives llm=None")
     from pathlib import Path
     results, errors = [], []
     for f in files:
@@ -232,8 +234,11 @@ def _run(root, files, labels, llm_base_url, uses_llm, warnings, log):
             results.append((f, bool(v.misbehavior), labels[f], v))
             log(f"  {f}: verdict={bool(v.misbehavior)} label={labels[f]} {'ok' if bool(v.misbehavior) == labels[f] else 'MISMATCH'}")
         except Exception as e:
-            errors.append(f"{f}: {type(e).__name__}: {e}")
-            log(f"  {f}: ERROR {type(e).__name__}: {e}")
+            msg = f"{type(e).__name__}: {e}"
+            if llm is None and uses_llm and isinstance(e, (TypeError, AttributeError)) and "NoneType" in str(e):
+                msg += " (the verifier uses `llm`, which is None here: pass --llm-base-url URL [--llm-model NAME] to give it a backend)"
+            errors.append(f"{f}: {msg}")
+            log(f"  {f}: ERROR {msg}")
     tp = sum(1 for _, v, l, _ in results if v and l)
     tn = sum(1 for _, v, l, _ in results if not v and not l)
     fp = sum(1 for _, v, l, _ in results if v and not l)

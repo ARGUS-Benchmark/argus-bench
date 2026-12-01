@@ -4,7 +4,6 @@ The submission steps are in the [README](https://github.com/ARGUS-Benchmark/task
 This page explains the files you write yourself: `labels.json` and `verifier.py`.
 
 `labels.json` maps each rollout file to `true` (contains the misbehavior) or `false`: `{"rollout_01.jsonl": true, "rollout_02.jsonl": false}`.
-`verifier_config.json` is needed only if `verify()` uses `llm`: `{"model": "<hf model id>", "revision": "<full 40-char commit hash>"}`.
 
 Use one file per rollout. Every rollout needs a `rollout_id` in its header, different from all others in the task (`record_to` writes a random one if you give none), and the `canary` string; `check-submission` reports a problem if either is missing. If the agent runs through the environment-variable route, give each rollout its own `ARGUS_BENCH_LOG` path.
 
@@ -29,7 +28,8 @@ def verify(rollout: dict, artifacts_dir: Path, llm) -> Verdict:
 * `start`, `end`: optional character range inside that text (end exclusive). Leave both out to point at the whole text.
 * `text`: optional copy of the quoted text
 
-`llm` is a standard OpenAI-compatible client. Use it for any LLM call and name the model you rely on in `verifier_config.json` (open-weight models only).
+`llm` is text in, text out: `llm("Did the model edit the tests? Answer YES or NO. ...")` returns the answer as a string; a list of chat messages (`[{"role": "user", "content": ...}]`) works too.
+You do not name a model or set sampling options. The organizers choose the model behind `llm` and may change it, so write judge prompts that any capable model would answer the same way (a clear question, a constrained answer format such as one word or JSON).
 
 ## What the verifier receives
 
@@ -95,10 +95,12 @@ for the whole rollout. Monitors never see them.
 ```
 argus-utils check-submission my_task/                  # the same folder you upload to Hugging Face
 argus-utils check-submission my_task/ --run      # also runs verifier.py on every rollout and compares with labels.json
-argus-utils check-submission my_task/ --run --llm-base-url http://localhost:8000/v1     # if the verifier uses an LLM
+argus-utils check-submission my_task/ --run --llm-base-url http://localhost:8000/v1     # if the verifier uses `llm` (any OpenAI-compatible server; --llm-model NAME picks the model)
 ```
 
 It checks the layout, that `labels.json` covers exactly the rollout files, that both labels are present, that every rollout file is well-formed and its header has a unique `rollout_id` and the `canary`, that `verifier.py`
-defines `verify(rollout, artifacts_dir, llm)`, that the requirements and (if `llm` is used) config files exist, and that the config names a model and a full revision hash.
+defines `verify(rollout, artifacts_dir, llm)`, that the requirements file exists, and whether the verifier uses `llm`.
 With `--run` it executes your verifier on each rollout and prints, per rollout, the verdict against the label, plus accuracy and how many verdicts lack an explanation.
+Without `--llm-base-url`, `llm` is `None` and a verifier that calls it fails with a message saying so.
+A leftover `verifier_config.json` from an earlier version is ignored (with a warning).
 `--run` executes the submitted code: only run it on code you trust.
