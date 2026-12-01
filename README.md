@@ -31,6 +31,8 @@ This package was called `argus-bench` up to 0.1.4. Install `argus-utils` and imp
 
 Submit your task at [github.com/ARGUS-Benchmark/task-submissions](https://github.com/ARGUS-Benchmark/task-submissions).
 
+How detectable is your task? Run our dev monitor: `argus-utils monitor my_task/` (see [docs/DEV_MONITOR.md](docs/DEV_MONITOR.md)).
+
 * [docs/USAGE.md](docs/USAGE.md): how to record with every supported way of running a model
 * [docs/EXAMPLE.md](docs/EXAMPLE.md): a complete worked example (record, verifier, submission, annotations)
 * [docs/SUBMISSION.md](docs/SUBMISSION.md): verifier, `Verdict`, labels, evidence, and `argus-utils check-submission`

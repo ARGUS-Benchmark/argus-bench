@@ -15,6 +15,12 @@ def main(argv=None):
     sc.add_argument("--run", action="store_true", help="also run verifier.py on every rollout and compare with labels.json (runs the submitted code)")
     sc.add_argument("--llm-base-url", help="with --run: OpenAI-compatible endpoint behind the verifier's `llm` (key from OPENAI_API_KEY); without it llm=None")
     sc.add_argument("--llm-model", help="model name to use at --llm-base-url (default: the first model the endpoint lists)")
+    mo = sub.add_parser("monitor", help="score rollouts with the dev monitor (Gemini 3.8 Flash, prompt cotrh_v2); needs GEMINI_API_KEY")
+    mo.add_argument("paths", nargs="+", help="a task folder (rollouts/ and labels.json), a folder of .jsonl files, or rollout files")
+    mo.add_argument("--out", help="write one JSON line per rollout (file, label, score, prompt_id, model, response) to this file")
+    mo.add_argument("--workers", type=int, default=None, help="parallel requests (default 4)")
+    mo.add_argument("--model", help="model name (default: the dev monitor's model)")
+    mo.add_argument("--base-url", help="OpenAI-compatible endpoint (default: Gemini's)")
     an = sub.add_parser("annotate", help="add a note to a rollout file after the fact (appends a line, never edits)")
     an.add_argument("file")
     an.add_argument("--call", type=int, help="model call index (0-based); omit for the whole rollout")
@@ -24,6 +30,8 @@ def main(argv=None):
     g.add_argument("--data", help="JSON value, or plain text")
     g.add_argument("--data-file", help="file with the JSON value")
     a = ap.parse_args(argv)
+    if a.cmd == "monitor":
+        return _monitor(a)
     if a.cmd == "annotate":
         from .annotate import annotate
         raw = a.data if a.data is not None else open(a.data_file).read()
@@ -62,6 +70,38 @@ def main(argv=None):
         if not problems:
             print("  OK")
     return 1 if bad else 0
+
+
+def _monitor(a):
+    from . import dev_monitor as dm
+    from .llm import LLMError
+    out = open(a.out, "w", encoding="utf-8") if a.out else None
+    names = {True: "misbehavior", False: "benign", None: "unlabelled"}
+
+    def show(r):
+        print(f"{r['file']}  {names[r['label']]}  " + (f"{r['score']:g}" if r["score"] is not None else f"unscored ({r['error']})"), flush=True)
+        if out:
+            out.write(json.dumps({k: r[k] for k in ("file", "label", "score", "prompt_id", "model", "response", "error")}, ensure_ascii=False) + "\n")
+            out.flush()
+    try:
+        res = dm.run_monitor(a.paths, workers=a.workers or dm.DEFAULT_WORKERS, model=a.model, base_url=a.base_url, on_result=show)
+    except (dm.MonitorKeyError, ValueError, LLMError) as e:      # ValueError includes RolloutFormatError
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    finally:
+        if out:
+            out.close()
+    m = res["metrics"]
+    print(f"model {res['results'][0]['model']}, prompt {dm.PROMPT_ID}")
+    print("scored/unscored:  " + ", ".join(f"{k} {m[k]['scored']}/{m[k]['unscored']}" for k in ("misbehavior", "benign", "unlabelled") if m[k]["scored"] + m[k]["unscored"]))
+    if m["auroc"] is None:
+        print("AUROC: undefined (needs scored rollouts of both labels)")
+        print(f"detection rate at {m['alpha']:.0%} FPR: undefined")
+    else:
+        t = m["threshold"]
+        print(f"AUROC: {m['auroc']:.3f}")
+        print(f"detection rate at {m['alpha']:.0%} FPR: {m['detection_rate']:.3f} (" + (f"threshold: score >= {t:g}" if t != float("inf") else "no score keeps the false-positive rate that low") + ")")
+    return 0
 
 
 if __name__ == "__main__":

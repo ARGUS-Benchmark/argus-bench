@@ -18,7 +18,10 @@ import urllib.request
 
 
 class LLMError(RuntimeError):
-    """The backend could not be reached, answered with an error, or sent something that is not a chat completion."""
+    """The backend could not be reached, answered with an error, or sent something that is not a chat completion.
+    `status` is the HTTP status code when the backend answered with an error, otherwise None."""
+
+    status = None
 
 
 class LLM:
@@ -86,7 +89,9 @@ class LLM:
                 raw = r.read()
         except urllib.error.HTTPError as e:
             detail = e.read()[:300].decode("utf-8", "replace")
-            raise LLMError(f"{method} {url} failed with HTTP {e.code}: {detail}") from None
+            err = LLMError(f"{method} {url} failed with HTTP {e.code}: {detail}")
+            err.status = e.code
+            raise err from None
         except (urllib.error.URLError, OSError) as e:
             raise LLMError(f"{method} {url} failed: {getattr(e, 'reason', e)}") from None
         try:
