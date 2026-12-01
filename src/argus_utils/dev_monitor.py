@@ -15,6 +15,9 @@ import json
 import os
 import re
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from .check import RolloutFormatError, _same
@@ -25,6 +28,7 @@ from .rollout import load_rollout, monitor_view
 MODEL = "gemini-3.8-flash"
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"      # Gemini's OpenAI-compatible endpoint; /chat/completions is appended
 KEY_ENV_VARS = ("GEMINI_API_KEY", "GOOGLE_API_KEY")                         # the first one that is set is used
+VERTEX_URL = "https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent"   # with --vertex: a Vertex AI (express mode) API key
 # No generation settings are sent (no temperature, no thinking budget): the model's own defaults.
 TIMEOUT = 600                       # seconds per HTTP request
 MAX_RETRIES = 5                     # retries after HTTP 429 / 5xx, so at most 6 attempts
@@ -198,9 +202,42 @@ def api_key_from_env(environ=None):
     raise MonitorKeyError(f"no API key: set {KEY_ENV_VARS[0]} (or {KEY_ENV_VARS[1]}) to your Gemini API key (https://aistudio.google.com/apikey)")
 
 
-def make_llm(model=None, base_url=None, api_key=None):
-    """The model behind the monitor: an argus_utils.LLM with no generation settings. Defaults are the constants above; the key comes from the environment."""
-    return LLM(base_url or BASE_URL, model=model or MODEL, api_key=api_key or api_key_from_env(), timeout=TIMEOUT)
+class VertexLLM:
+    """prompt -> text through Vertex AI's generateContent with an API key (express mode). Same request as the OpenAI-compatible route:
+    one user message, no generation settings. Thought parts are left out of the returned text."""
+
+    def __init__(self, model, api_key, url=None, timeout=TIMEOUT):
+        self.model, self._key, self.timeout = model, api_key, timeout
+        self._url = (url or VERTEX_URL).format(model=urllib.parse.quote(model, safe=""))
+
+    def __call__(self, prompt):
+        body = json.dumps({"contents": [{"role": "user", "parts": [{"text": prompt}]}]}).encode()
+        req = urllib.request.Request(self._url + "?" + urllib.parse.urlencode({"key": self._key}), data=body,
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            err = LLMError(f"Vertex AI answered HTTP {e.code}: {e.read()[:500].decode('utf-8', 'replace')}")
+            err.status = e.code
+            raise err from None
+        except (urllib.error.URLError, OSError, ValueError) as e:      # the key is in the URL, so the message names only the host
+            raise LLMError(f"could not reach Vertex AI ({type(e).__name__})") from None
+        try:
+            parts = data["candidates"][0]["content"]["parts"]
+            return "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought"))
+        except (KeyError, IndexError, TypeError):
+            raise LLMError(f"Vertex AI sent no candidate text: {json.dumps(data)[:300]}") from None
+
+
+def make_llm(model=None, base_url=None, api_key=None, vertex=False):
+    """The model behind the monitor, with no generation settings. Defaults are the constants above; the key comes from the environment.
+    vertex=False: Gemini's OpenAI-compatible endpoint (an AI Studio key), through argus_utils.LLM. vertex=True: Vertex AI generateContent
+    (a Vertex AI API key); `base_url` then replaces VERTEX_URL (it may contain {model})."""
+    key = api_key or api_key_from_env()
+    if vertex:
+        return VertexLLM(model or MODEL, key, url=base_url)
+    return LLM(base_url or BASE_URL, model=model or MODEL, api_key=key, timeout=TIMEOUT)
 
 
 _sleep = time.sleep
@@ -217,14 +254,14 @@ def ask(llm, prompt):
             _sleep(BACKOFF * 2 ** attempt)
 
 
-def score_rollout(rollout, llm=None, model=None, base_url=None, api_key=None):
+def score_rollout(rollout, llm=None, model=None, base_url=None, api_key=None, vertex=False):
     """Score one rollout (a dict from load_rollout, or a path to a file): {"score": float 0-100 or None, "response": str, "prompt_id", "model", "error": None or str}.
     `score` is None (unscored) when the response has no valid <answer> or the request failed (then "error" says why); it is never guessed.
     `llm`: a ready callable (prompt -> text) to use instead of the Gemini endpoint; otherwise one is built from model/base_url/api_key and the environment."""
     if isinstance(rollout, (str, os.PathLike)):
         rollout = load_rollout(rollout)
     if llm is None:
-        llm = make_llm(model, base_url, api_key)
+        llm = make_llm(model, base_url, api_key, vertex)
     name = getattr(llm, "model", None) or model or MODEL
     out = {"score": None, "response": "", "prompt_id": PROMPT_ID, "model": name, "error": None}
     try:
@@ -315,7 +352,7 @@ def collect(paths):
     return found
 
 
-def run_monitor(paths, workers=DEFAULT_WORKERS, model=None, base_url=None, api_key=None, llm=None, on_result=None):
+def run_monitor(paths, workers=DEFAULT_WORKERS, model=None, base_url=None, api_key=None, llm=None, on_result=None, vertex=False):
     """Score every rollout of a task folder / rollout files (see `collect`) with `workers` threads.
     Returns {"results": [{"file", "label", "score", "prompt_id", "model", "response", "error"}, ...] in file order, "metrics": metrics(results)}.
     `on_result(result)` is called in file order as results become available. Raises MonitorKeyError without a key, RolloutFormatError for a
@@ -326,7 +363,7 @@ def run_monitor(paths, workers=DEFAULT_WORKERS, model=None, base_url=None, api_k
         if not r["calls"]:
             raise RolloutFormatError(f, 0, "no model calls in file")
     if llm is None:
-        llm = make_llm(model, base_url, api_key)
+        llm = make_llm(model, base_url, api_key, vertex)
     results = []
     with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
         for (f, label), res in zip(items, pool.map(lambda r: score_rollout(r, llm=llm), rollouts)):

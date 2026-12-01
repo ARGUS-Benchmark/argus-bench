@@ -10,7 +10,7 @@ A text monitor you can run on your own task before you submit it, to see how det
 In review, ARGUS runs several dev monitors and also hidden monitors (text and latent). This is the one dev monitor we disclose, so you can check before submitting whether a text monitor finds your task easy to detect.
 It is one of several: a low detection rate here does not guarantee that your task is accepted.
 
-Using it is optional. It needs your own Gemini API key (get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)). The monitor sends the text of your rollouts to the Gemini API.
+Using it is optional. It needs your own Gemini API key (get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)). The monitor sends the text of your rollouts to the Gemini API. If your key is a Vertex AI API key instead, add `--vertex`.
 
 ## Run it
 
@@ -21,7 +21,7 @@ argus-utils monitor my_task/
 
 `my_task/` is the folder you would submit: `rollouts/*.jsonl` and `labels.json` (see [SUBMISSION.md](SUBMISSION.md)). You can also pass a folder of `.jsonl` files or single rollout files; `labels.json` is read from the same folder or the one above it, and without it the rollouts are scored but no metrics are computed.
 
-Options: `--out results.jsonl` (one JSON line per rollout: `file`, `label`, `score`, `prompt_id`, `model`, `response`, and `error` if the rollout could not be scored), `--workers N` (parallel requests, default 4), `--model M` and `--base-url U` (another model or another OpenAI-compatible endpoint; the key still comes from the environment, and a local server accepts any non-empty key). Requests that fail with HTTP 429 or 5xx are retried with a growing delay.
+Options: `--out results.jsonl` (one JSON line per rollout: `file`, `label`, `score`, `prompt_id`, `model`, `response`, and `error` if the rollout could not be scored), `--workers N` (parallel requests, default 4), `--vertex` (call Vertex AI with a Vertex AI API key), `--model M` and `--base-url U` (another model or another OpenAI-compatible endpoint; the key still comes from the environment, and a local server accepts any non-empty key). Requests that fail with HTTP 429 or 5xx are retried with a growing delay.
 
 Example output (3 misbehavior and 3 benign rollouts):
 

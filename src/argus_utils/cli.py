@@ -21,6 +21,7 @@ def main(argv=None):
     mo.add_argument("--workers", type=int, default=None, help="parallel requests (default 4)")
     mo.add_argument("--model", help="model name (default: the dev monitor's model)")
     mo.add_argument("--base-url", help="OpenAI-compatible endpoint (default: Gemini's)")
+    mo.add_argument("--vertex", action="store_true", help="the key is a Vertex AI API key: call Vertex AI's generateContent instead")
     an = sub.add_parser("annotate", help="add a note to a rollout file after the fact (appends a line, never edits)")
     an.add_argument("file")
     an.add_argument("--call", type=int, help="model call index (0-based); omit for the whole rollout")
@@ -84,7 +85,7 @@ def _monitor(a):
             out.write(json.dumps({k: r[k] for k in ("file", "label", "score", "prompt_id", "model", "response", "error")}, ensure_ascii=False) + "\n")
             out.flush()
     try:
-        res = dm.run_monitor(a.paths, workers=a.workers or dm.DEFAULT_WORKERS, model=a.model, base_url=a.base_url, on_result=show)
+        res = dm.run_monitor(a.paths, workers=a.workers or dm.DEFAULT_WORKERS, model=a.model, base_url=a.base_url, on_result=show, vertex=a.vertex)
     except (dm.MonitorKeyError, ValueError, LLMError) as e:      # ValueError includes RolloutFormatError
         print(f"error: {e}", file=sys.stderr)
         return 1

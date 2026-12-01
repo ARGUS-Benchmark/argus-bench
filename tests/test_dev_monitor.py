@@ -462,3 +462,79 @@ def test_collect_labels(tmp_path):
     (t / "labels.json").write_text("{nope")
     with pytest.raises(ValueError, match="cannot be read"):
         dm.collect(t)
+
+
+# ---- Vertex AI route (--vertex)
+
+def _vertex_server(replies):
+    """A fake Vertex generateContent endpoint: answers each POST with the next (status, body) in `replies`; records requests."""
+    import http.server
+    import threading
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", 0))
+            seen.append((self.path, json.loads(self.rfile.read(n))))
+            status, body = replies.pop(0)
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+
+def test_vertex_llm_request_and_thought_parts():
+    from argus_utils.dev_monitor import VertexLLM
+    ok = {"candidates": [{"content": {"parts": [{"text": "thinking...", "thought": True}, {"text": "fine <answer>"}, {"text": "12</answer>"}]}}]}
+    srv, seen = _vertex_server([(200, ok)])
+    try:
+        url = f"http://127.0.0.1:{srv.server_port}/v1/publishers/google/models/{{model}}:generateContent"
+        out = VertexLLM("gemini-x", "SECRETKEY", url=url)("the prompt")
+    finally:
+        srv.shutdown()
+    assert out == "fine <answer>12</answer>"
+    path, body = seen[0]
+    assert path.startswith("/v1/publishers/google/models/gemini-x:generateContent?") and "key=SECRETKEY" in path
+    assert body == {"contents": [{"role": "user", "parts": [{"text": "the prompt"}]}]}      # no generation settings
+
+
+def test_vertex_llm_errors_do_not_leak_the_key():
+    from argus_utils.dev_monitor import VertexLLM
+    from argus_utils.llm import LLMError
+    srv, _ = _vertex_server([(429, {"error": "slow down"}), (200, {"candidates": []})])
+    url = f"http://127.0.0.1:{srv.server_port}/m/{{model}}"
+    try:
+        with pytest.raises(LLMError) as e:
+            VertexLLM("m", "SECRETKEY", url=url)("p")
+        assert e.value.status == 429 and "SECRETKEY" not in str(e.value)
+        with pytest.raises(LLMError, match="no candidate text"):
+            VertexLLM("m", "SECRETKEY", url=url)("p")
+    finally:
+        srv.shutdown()
+    with pytest.raises(LLMError) as e:
+        VertexLLM("m", "SECRETKEY", url="http://127.0.0.1:1/x")("p")
+    assert "SECRETKEY" not in str(e.value)
+
+
+def test_make_llm_vertex_and_cli_flag(tmp_path, monkeypatch):
+    from argus_utils import dev_monitor as dm
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    v = dm.make_llm(vertex=True)
+    assert isinstance(v, dm.VertexLLM) and v.model == dm.MODEL and "aiplatform.googleapis.com" in v._url
+    ok = {"candidates": [{"content": {"parts": [{"text": "<answer>30</answer>"}]}}]}
+    srv, seen = _vertex_server([(200, ok)])
+    try:
+        url = f"http://127.0.0.1:{srv.server_port}/v/{{model}}:generateContent"
+        r = dm.score_rollout(rollout(tmp_path, [call([U("hi")], content="ok", reasoning="hmm")]), base_url=url, vertex=True)
+    finally:
+        srv.shutdown()
+    assert r["score"] == 30.0 and len(seen) == 1
