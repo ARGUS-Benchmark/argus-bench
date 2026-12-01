@@ -666,3 +666,21 @@ def test_real_server_two_agents_sync_async_stream(tmp_path, server):
     r = load_rollout(p)
     assert sorted((c["agent"], c["messages"][-1]["content"]) for c in r["calls"]) == sorted(
         [("planner", "planner async"), ("planner", "planner stream"), ("worker", "worker async"), ("worker", "worker stream"), ("worker", "worker sync")])
+
+
+def test_context_evolution_is_per_agent(tmp_path):
+    """Interleaved agents that each extend their own previous call are not counted as new contexts."""
+    p = tmp_path / "r.jsonl"
+    hdr = {"header": {**FULL, "rollout_id": "r1", "canary": CANARY,
+                      "agents": {"planner": {"model": "m"}, "worker": {"model": "m", "parent": "planner"}}}}
+    pm = [{"role": "user", "content": "plan"}]
+    wm = [{"role": "user", "content": "work"}]
+    rec = lambda agent, msgs, out: {"model": "m", "agent": agent, "messages": msgs, "sampling": {"temperature": 0.7},
+                                    "output": {"content": out}, "finish_reason": "stop"}
+    lines = [hdr, rec("planner", pm, "p1"), rec("worker", wm, "w1"),
+             rec("planner", pm + [{"role": "assistant", "content": "p1"}, {"role": "user", "content": "go on"}], "p2"),
+             rec("worker", wm + [{"role": "assistant", "content": "w1"}, {"role": "user", "content": "more"}], "w2")]
+    p.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    problems, warnings_, info = check(str(p))
+    assert problems == []
+    assert info["calls_extending_previous"] == 2 and info["calls_with_new_context (compaction / new thread)"] == 0

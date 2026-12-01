@@ -232,9 +232,11 @@ def _check(path):
     if not any(r.get("sampling") for r in recs):
         warnings.append("no sampling settings recorded (temperature/top_p/...)")
     # how the context evolved: extension of the previous call, or something else (e.g. compaction, a new thread)
+    # compared with the previous call of the same agent (all calls are one agent when untagged)
     ext = other = 0
-    prev = None
+    prev_by_agent = {}
     for r in recs:
+        prev = prev_by_agent.get(r.get("agent"))
         if prev is not None:
             pm, rm = prev.get("messages") or [], r.get("messages") or []
             base = pm + [{"role": "assistant"}]
@@ -242,7 +244,7 @@ def _check(path):
                 ext += 1
             else:
                 other += 1
-        prev = r
+        prev_by_agent[r.get("agent")] = r
     last = recs[-1].get("output") or {}
     if last.get("tool_calls") and end_state is None:
         warnings.append("the run ends right after a tool call: its result is in no record (results appear only as input of the next model call). "
