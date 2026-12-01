@@ -20,6 +20,8 @@ Model runs inside your own process (transformers, vLLM `LLM`, SGLang `Engine`, l
 argus_utils.log(messages, generated_text, tools=tools, model="Qwen/Qwen3-1.7B", sampling={"temperature": 0.7, "top_p": 0.95})
 ```
 
+Several agents in one run (a planner and a worker, say)? Tag each call with `with argus_utils.agent("planner"): ...`; see [docs/USAGE.md](docs/USAGE.md#several-agents).
+
 Agent you cannot edit, or one that runs in a container? Set `ARGUS_BENCH_LOG=/path/rollout.jsonl` in its environment.
 Check the result with `argus-utils check rollout.jsonl`.
 

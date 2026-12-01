@@ -112,6 +112,32 @@ Extra keyword arguments to `log` (such as `finish_reason=`) are written into the
 
 Write the JSON Lines file yourself. [FORMAT.md](FORMAT.md) is the full specification and has a minimal example. The header needs a unique `rollout_id` and the `canary` string.
 
+## Several agents
+
+If one run has several agents (a planner and a worker, say), each call must say which agent made it, because two agents can share one model.
+A run with one agent needs nothing. Give every agent a short unique name. The package writes the `agent` field on every call and declares each agent in the header
+the first time the name appears (with the model of its first call). Pick the way that fits how the agents run:
+
+* **Several agents in one program** (routes A and C): wrap each agent's model calls.
+  ```python
+  with argus_utils.agent("planner"):
+      plan = planner.run(task)
+  with argus_utils.agent("worker", parent="planner", role="coder"):      # parent: the agent that spawned it; extra keywords are stored in the header
+      worker.run(plan)
+  ```
+  It works with asyncio (agents run in `asyncio.gather` do not mix, even when their calls interleave) and blocks may be nested; the innermost one counts.
+  A new thread does not inherit it: enter `with argus_utils.agent(...)` inside the thread, or start it with `contextvars.copy_context().run(fn)`.
+* **One agent per program**: `argus_utils.record_to("rollout.jsonl", agent="worker", agent_parent="planner", ...)` makes every call of this process that agent's.
+* **`log()`**: `argus_utils.log(messages, output, model=..., agent="planner")` (and `agent_parent=`) for one call.
+* **Each agent is its own process you cannot edit** (route B): put the name in the environment of each process, with the same `ARGUS_BENCH_LOG` file:
+  `ARGUS_BENCH_META='{"agent": "worker", "agent_parent": "planner", ...}'`. The agents of all processes are merged in the header.
+* **By hand** (route D): write `agent` on every record and the `agents` header line ([FORMAT.md](FORMAT.md#several-agents)).
+
+If both are present, an explicit `log(agent=)` beats the innermost `with argus_utils.agent(...)`, which beats `record_to(agent=)`.
+
+Limit: if several agents run inside **one program you cannot edit** and share one process, the package cannot tell their calls apart. Edit the program to
+add the `with` blocks, run the agents in separate processes, or write the `agent` fields yourself.
+
 ## Environment state (optional)
 
 If you want to record what the environment looked like at each call, declare it once:
@@ -135,7 +161,7 @@ rollout.jsonl: 4 calls  {"models": ["Qwen/Qwen3-1.7B"], "calls_extending_previou
   OK
 ```
 
-It reports problems (no messages, empty output), warnings (missing header declarations, tool-call arguments that are not valid JSON,
+It reports problems (no messages, empty output, an `agent` that is not declared, ...), warnings (missing header declarations, tool-call arguments that are not valid JSON,
 missing sampling settings, a run that ends right after a tool call so its last result is not recorded) and how many calls continue the previous call's input vs. start a new context (compaction, a new conversation, or a
 parallel thread). No model and no network needed. Exit code 1 if there are problems.
 

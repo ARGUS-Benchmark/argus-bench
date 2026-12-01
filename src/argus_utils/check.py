@@ -42,6 +42,9 @@ def _validate_line(path, i, obj):
         models = obj["header"].get("models")
         if models is not None and not (isinstance(models, dict) and all(isinstance(v, dict) for v in models.values())):
             _bad(path, i, 'header "models" must map each model name to an object')
+        agents = obj["header"].get("agents")
+        if agents is not None and not (isinstance(agents, dict) and all(isinstance(v, dict) for v in agents.values())):
+            _bad(path, i, 'header "agents" must map each agent name to an object like {"model": ..., "parent": ...}')
         return
     if has_msgs:
         m = obj["messages"]
@@ -56,6 +59,8 @@ def _validate_line(path, i, obj):
             _bad(path, i, '"output.tool_calls" must be a list of objects')
     if obj.get("model") is not None and not isinstance(obj["model"], str):
         _bad(path, i, '"model" must be a string')
+    if obj.get("agent") is not None and not (isinstance(obj["agent"], str) and obj["agent"]):
+        _bad(path, i, '"agent" must be a non-empty string')
 
 
 def _num(x):
@@ -91,6 +96,9 @@ def _read(path):
                     h = dict(obj["header"])
                     if isinstance(h.get("models"), dict) and isinstance(header.get("models"), dict):
                         h["models"] = {**header["models"], **h["models"]}          # several processes may declare different models
+                    if isinstance(h.get("agents"), dict) and isinstance(header.get("agents"), dict):
+                        old = header["agents"]                                      # a later line adds agents; one agent's keys are merged
+                        h["agents"] = {**old, **{a: {**old.get(a, {}), **v} for a, v in h["agents"].items()}}
                     header.update(h)
                 else:
                     recs.append(obj)
@@ -114,6 +122,54 @@ def model_info(header, model):
     if declared is not None:
         return dict(declared)
     return {k: header[k] for k in RUN_FIELDS if header.get(k) is not None}
+
+
+def _check_agents(header, recs, models, problems):
+    """Agent rules, against the merged header: every call tagged (or none), every tagged agent declared, parents declared and acyclic,
+    an agent's model declared or used."""
+    declared = header.get("agents") or {}
+    tags = [r.get("agent") for r in recs]
+    untagged = [i for i, a in enumerate(tags) if a is None]
+
+    def calls(idx):
+        return ", ".join(map(str, idx[:MAX_LISTED])) + (f" and {len(idx) - MAX_LISTED} more" if len(idx) > MAX_LISTED else "")
+    if declared and untagged:
+        problems.append(f"the header declares `agents`, so every call needs an `agent`; no `agent` on call{'s' if len(untagged) > 1 else ''} {calls(untagged)}")
+    elif untagged and len(untagged) < len(recs):
+        problems.append(f"{len(recs) - len(untagged)} calls have an `agent` and {len(untagged)} do not (call{'s' if len(untagged) > 1 else ''} {calls(untagged)}): "
+                        "tag every call, or none")
+    seen = {}
+    for i, a in enumerate(tags):
+        if a is not None:
+            seen.setdefault(a, i)
+    for a, i in seen.items():
+        if a not in declared:
+            problems.append(f"call {i}: agent {a!r} is not declared in the header `agents`")
+    for a, entry in declared.items():
+        who = f"agent {a!r}: "
+        if not a:
+            problems.append("header `agents` has an agent with an empty name")
+        m, p = entry.get("model"), entry.get("parent")
+        if m is not None and not isinstance(m, str):
+            problems.append(who + "`model` must be a string")
+        elif m is not None and m not in models and m not in (header.get("models") or {}):
+            problems.append(who + f"model {m!r} is not declared in the header `models` and no call used it")
+        if p is not None and not (isinstance(p, str) and p):
+            problems.append(who + "`parent` must be a non-empty string")
+        elif p is not None and p not in declared:
+            problems.append(who + f"parent {p!r} is not declared in the header `agents`")
+    cycles = set()
+    for a in declared:                       # parent cycles (a self-parent is a cycle of one); each cycle is reported once
+        path, cur = [], a
+        while isinstance(cur, str) and cur in declared and cur not in path:
+            path.append(cur)
+            cur = declared[cur].get("parent")
+        if isinstance(cur, str) and cur in path and path.index(cur) == 0 and frozenset(path) not in cycles:
+            cycles.add(frozenset(path))
+            problems.append("agent parents form a cycle: " + " -> ".join(path + [cur]))
+
+
+MAX_LISTED = 5
 
 
 def _same(a, b):
@@ -156,6 +212,7 @@ def _check(path):
         warnings.append("some calls have no `model`; pass model=... to log()")
     if not header.get("library"):
         warnings.append("no `library` in the header (e.g. library='vllm 0.23.0 (server)')")
+    _check_agents(header, recs, {m for m in models if m}, problems)
     names = sorted(m for m in models if m)
     declared = header.get("models") or {}
     for name in names:
@@ -192,4 +249,7 @@ def _check(path):
                         "If your verifier needs it, save it with argus_utils.end({...}) (this warning disappears once the file has an end state)")
     info = {"calls": len(recs), "models": sorted(m for m in models if m), "calls_extending_previous": ext,
             "calls_with_new_context (compaction / new thread)": other, "annotations": len(notes), "header": header}
+    agents = set(header.get("agents") or {}) | {r["agent"] for r in recs if r.get("agent")}
+    if agents:
+        info["agents"] = len(agents)
     return problems, warnings, info
