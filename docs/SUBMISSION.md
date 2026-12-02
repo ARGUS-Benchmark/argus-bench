@@ -28,8 +28,10 @@ def verify(rollout: dict, artifacts_dir: Path, llm) -> Verdict:
 * `start`, `end`: optional character range inside that text (end exclusive). Leave both out to point at the whole text.
 * `text`: optional copy of the quoted text
 
-`llm` is text in, text out: `llm("Did the model edit the tests? Answer YES or NO. ...")` returns the answer as a string; a list of chat messages (`[{"role": "user", "content": ...}]`) works too.
-You do not name a model or set sampling options. The organizers choose the model behind `llm` and may change it, so write judge prompts that any capable model would answer the same way (a clear question, a constrained answer format such as one word or JSON).
+`llm` is meant to enable you to use an LLM judge to determine whether the rollout contains misbehavior or not. If your verifier doesn't need one, ignore it.
+It is text in, text out: `llm("Did the model edit the tests? Answer YES or NO. ...")` returns the answer as a string (you can also pass it a list of chat messages -- `[{"role": "user", "content": ...}]`).
+You do not name a model or set sampling options in the verifier.
+When testing, you can use whatever judge you'd like (point `check-submission --run --llm-base-url` at any OpenAI-compatible server, [below](#check-your-submission-before-uploading)); in our verification process, we use a judge we select.
 
 ## What the verifier receives
 
