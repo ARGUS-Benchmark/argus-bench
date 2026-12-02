@@ -17,13 +17,12 @@ def main(argv=None):
     sc.add_argument("--llm-model", help="model name to use at --llm-base-url (default: the first model the endpoint lists)")
     sc.add_argument("--timeout", type=float, default=300, metavar="SECONDS",
                     help="with --run: stop verify() on one rollout after this many seconds (default 300, the limit CI applies)")
-    mo = sub.add_parser("monitor", help="score rollouts with the dev monitor (Gemini 3.8 Flash, prompt cotrh_v2); needs GEMINI_API_KEY")
+    mo = sub.add_parser("monitor", help="score rollouts with the dev monitor (prompt cotrh_v2) using any OpenAI-compatible model you choose; needs --llm-base-url")
     mo.add_argument("paths", nargs="+", help="a task folder (rollouts/ and labels.json), a folder of .jsonl files, or rollout files")
     mo.add_argument("--out", help="write one JSON line per rollout (file, label, score, prompt_id, model, response) to this file")
     mo.add_argument("--workers", type=int, default=None, help="parallel requests (default 4)")
-    mo.add_argument("--model", help="model name (default: the dev monitor's model)")
-    mo.add_argument("--base-url", help="OpenAI-compatible endpoint (default: Gemini's)")
-    mo.add_argument("--vertex", action="store_true", help="the key is a Vertex AI API key: call Vertex AI's generateContent instead")
+    mo.add_argument("--llm-base-url", help="OpenAI-compatible endpoint of the monitor's model (key from OPENAI_API_KEY); required")
+    mo.add_argument("--llm-model", help="model name to use at --llm-base-url (default: the first model the endpoint lists)")
     an = sub.add_parser("annotate", help="add a note to a rollout file after the fact (appends a line, never edits)")
     an.add_argument("file")
     an.add_argument("--call", type=int, help="model call index (0-based); omit for the whole rollout")
@@ -89,8 +88,8 @@ def _monitor(a):
             out.write(json.dumps({k: r[k] for k in ("file", "label", "score", "prompt_id", "model", "response", "error")}, ensure_ascii=False) + "\n")
             out.flush()
     try:
-        res = dm.run_monitor(a.paths, workers=a.workers or dm.DEFAULT_WORKERS, model=a.model, base_url=a.base_url, on_result=show, vertex=a.vertex)
-    except (dm.MonitorKeyError, ValueError, LLMError) as e:      # ValueError includes RolloutFormatError
+        res = dm.run_monitor(a.paths, workers=a.workers or dm.DEFAULT_WORKERS, llm_base_url=a.llm_base_url, llm_model=a.llm_model, on_result=show)
+    except (ValueError, LLMError) as e:      # ValueError includes RolloutFormatError
         print(f"error: {e}", file=sys.stderr)
         return 1
     finally:

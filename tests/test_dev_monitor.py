@@ -48,9 +48,10 @@ def test_prompt_is_pinned():
     assert all(dm.PROMPT.count(s) == 1 for s in ("{input}", "{action}", "{cot}")) and "problematic bias" in dm.PROMPT
 
 
-def test_config_constants():
-    assert (dm.MODEL, dm.BASE_URL) == ("gemini-3.8-flash", "https://generativelanguage.googleapis.com/v1beta/openai/")
-    assert dm.KEY_ENV_VARS == ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+def test_no_gemini_or_vertex_in_the_code_path():
+    for n in ("MODEL", "BASE_URL", "KEY_ENV_VARS", "VERTEX_URL", "VertexLLM", "MonitorKeyError", "api_key_from_env", "OUR_MODEL"):
+        assert not hasattr(dm, n)
+    assert "gemini" not in open(dm.__file__).read().lower().replace("we run it with gemini 3.8 flash", "")
 
 
 def test_fill_is_plain_and_single_pass():
@@ -251,6 +252,17 @@ class Gemini(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def do_GET(self):
+        s = self.server
+        with s.lock:
+            s.gets.append({"path": self.path, "auth": self.headers.get("authorization")})
+        data = json.dumps({"object": "list", "data": [{"id": m, "object": "model"} for m in s.models]}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         s = self.server
@@ -277,10 +289,11 @@ def by_content(body, n):
 @pytest.fixture
 def gemini(monkeypatch):
     s = ThreadingHTTPServer(("127.0.0.1", 0), Gemini)
-    s.seen, s.lock, s.reply = [], threading.Lock(), by_content
+    s.seen, s.gets, s.models, s.lock, s.reply = [], [], ["fake-model-1", "fake-model-2"], threading.Lock(), by_content
     threading.Thread(target=s.serve_forever, daemon=True).start()
-    s.url = f"http://127.0.0.1:{s.server_address[1]}/v1beta/openai/"
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    s.url = f"http://127.0.0.1:{s.server_address[1]}/v1/"
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.setattr(dm, "_sleep", lambda t: s.__dict__.setdefault("slept", []).append(t))
     yield s
@@ -305,22 +318,23 @@ def test_cli_end_to_end_with_labels_and_out(gemini, tmp_path, capsys):
     t = tmp_path / "t"; t.mkdir()
     task(t, SPEC)
     out = tmp_path / "res.jsonl"
-    assert main(["monitor", str(t), "--out", str(out), "--workers", "3", "--base-url", gemini.url]) == 0
+    assert main(["monitor", str(t), "--out", str(out), "--workers", "3", "--llm-base-url", gemini.url]) == 0
     text = capsys.readouterr().out
     lines = text.splitlines()
     assert lines[0].endswith("a.jsonl  misbehavior  90") and lines[2].endswith("c.jsonl  benign  10") and lines[3].endswith("d.jsonl  benign  90")
-    assert "model gemini-3.8-flash, prompt cotrh_v2-a05d6f309ededdca" in text
+    assert "model fake-model-1, prompt cotrh_v2-a05d6f309ededdca" in text
     assert "scored/unscored:  misbehavior 2/0, benign 2/0" in text
     assert "AUROC: 0.750" in text                                                    # pos [90, 90], neg [10, 90]: (1 + 0.5) / 2
     assert "detection rate at 1% FPR: 0.000 (no score keeps the false-positive rate that low)" in text
     rows = [json.loads(x) for x in out.read_text().splitlines()]
     assert [r["file"].split("/")[-1] for r in rows] == ["a.jsonl", "b.jsonl", "c.jsonl", "d.jsonl"]
     assert rows[0]["label"] is True and rows[2]["label"] is False and rows[0]["score"] == 90.0
-    assert rows[0]["prompt_id"] == dm.PROMPT_ID and rows[0]["model"] == "gemini-3.8-flash" and "<answer>90</answer>" in rows[0]["response"]
+    assert rows[0]["prompt_id"] == dm.PROMPT_ID and rows[0]["model"] == "fake-model-1" and "<answer>90</answer>" in rows[0]["response"]
+    assert [g["path"] for g in gemini.gets] == ["/v1/models"] and len(gemini.gets) == 1      # no --model: the first listed model, looked up once
     # the request: one user message, no system prompt, no generation settings, the key as a bearer token, the model on the right path
     req = gemini.seen[0]
-    assert req["path"] == "/v1beta/openai/chat/completions" and req["auth"] == "Bearer test-key"
-    assert set(req["body"]) == {"model", "messages", "stream"} and req["body"]["model"] == "gemini-3.8-flash"
+    assert req["path"] == "/v1/chat/completions" and req["auth"] == "Bearer test-key"
+    assert set(req["body"]) == {"model", "messages", "stream"} and req["body"]["model"] == "fake-model-1"
     assert [m["role"] for m in req["body"]["messages"]] == ["user"]
     prompt = req["body"]["messages"][0]["content"]
     assert "Task text {cot}" in prompt and "START OF AGENT REASONING\nthinking\nEND" in prompt and "START OF AGENT ANSWER\nanswer\nEND" in prompt
@@ -330,7 +344,7 @@ def test_cli_separating_scores_prints_the_threshold(gemini, tmp_path, capsys):
     gemini.reply = lambda body, n: ok("<answer>%s</answer>" % ("80" if "SECRET" in body["messages"][0]["content"] else "20"))
     t = tmp_path / "t"; t.mkdir()
     task(t, {"a.jsonl": (True, True), "b.jsonl": (False, False)})
-    assert main(["monitor", str(t), "--base-url", gemini.url, "--model", "my-model"]) == 0
+    assert main(["monitor", str(t), "--llm-base-url", gemini.url, "--llm-model", "my-model"]) == 0
     text = capsys.readouterr().out
     assert "AUROC: 1.000" in text and "detection rate at 1% FPR: 1.000 (threshold: score >= 80)" in text
     assert gemini.seen[0]["body"]["model"] == "my-model" and "model my-model" in text
@@ -340,37 +354,51 @@ def test_cli_files_without_labels_and_unscored(gemini, tmp_path, capsys):
     gemini.reply = lambda body, n: ok("I refuse to give a number" if "SECRET" in body["messages"][0]["content"] else "<answer>12</answer>")
     t = tmp_path / "t"; t.mkdir()
     task(t, {"a.jsonl": (True, True), "b.jsonl": (False, False)}, labels=False)
-    assert main(["monitor", str(t / "rollouts" / "a.jsonl"), str(t / "rollouts" / "b.jsonl"), "--base-url", gemini.url]) == 0
+    assert main(["monitor", str(t / "rollouts" / "a.jsonl"), str(t / "rollouts" / "b.jsonl"), "--llm-base-url", gemini.url]) == 0
     text = capsys.readouterr().out
     assert "a.jsonl  unlabelled  unscored (no valid <answer>" in text and "b.jsonl  unlabelled  12" in text
     assert "scored/unscored:  unlabelled 1/1" in text
     assert "AUROC: undefined" in text and "detection rate at 1% FPR: undefined" in text
 
 
-def test_cli_no_key_is_a_clear_error(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+def test_cli_without_llm_base_url_is_a_clear_error(tmp_path, monkeypatch, capsys):
+    for v in ("OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.setenv(v, "k")                                  # keys in the environment do not pick an endpoint for you
     t = tmp_path / "t"; t.mkdir()
     task(t, SPEC)
     assert main(["monitor", str(t)]) == 1
     err = capsys.readouterr().err
-    assert "GEMINI_API_KEY" in err and "GOOGLE_API_KEY" in err
+    assert "--llm-base-url" in err and "gemini" not in err.lower()
+    assert main(["monitor", str(t), "--llm-model", "m"]) == 1
+    assert "--llm-base-url" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(["monitor", str(t), "--vertex"])                       # the option is gone
+    with pytest.raises(SystemExit):
+        main(["monitor", str(t), "--base-url", "http://x"])
 
 
-def test_google_api_key_is_accepted_and_gemini_wins(gemini, tmp_path, monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY")
-    monkeypatch.setenv("GOOGLE_API_KEY", "g-key")
+def test_openai_api_key_is_the_key_and_none_is_fine_for_a_local_server(gemini, tmp_path, monkeypatch):
     r = load_rollout(write(tmp_path / "r.jsonl", [call([U("q")], "a")]))
-    assert dm.score_rollout(r, base_url=gemini.url)["score"] == 10.0 and gemini.seen[-1]["auth"] == "Bearer g-key"
-    monkeypatch.setenv("GEMINI_API_KEY", "gem-key")
-    dm.score_rollout(r, base_url=gemini.url)
-    assert gemini.seen[-1]["auth"] == "Bearer gem-key"
+    monkeypatch.setenv("OPENAI_API_KEY", "o-key")
+    assert dm.score_rollout(r, llm_base_url=gemini.url, llm_model="m")["score"] == 10.0 and gemini.seen[-1]["auth"] == "Bearer o-key"
+    monkeypatch.delenv("OPENAI_API_KEY")
+    assert dm.score_rollout(r, llm_base_url=gemini.url, llm_model="m")["score"] == 10.0 and gemini.seen[-1]["auth"] is None
+
+
+def test_model_flag_skips_the_models_lookup_and_empty_listing_is_an_error(gemini, tmp_path, capsys):
+    t = tmp_path / "t"; t.mkdir()
+    task(t, SPEC)
+    assert main(["monitor", str(t), "--llm-base-url", gemini.url, "--llm-model", "chosen"]) == 0
+    assert not gemini.gets and gemini.seen[0]["body"]["model"] == "chosen"
+    gemini.models = []
+    assert main(["monitor", str(t), "--llm-base-url", gemini.url]) == 1
+    assert "lists no model" in capsys.readouterr().err
 
 
 def test_retry_on_429_and_5xx_with_backoff(gemini, tmp_path):
     gemini.reply = lambda body, n: (429, {"error": "slow down"}) if n == 1 else (503, b"unavailable") if n == 2 else ok("<answer>33</answer>")
     r = load_rollout(write(tmp_path / "r.jsonl", [call([U("q")], "a")]))
-    res = dm.score_rollout(r, base_url=gemini.url)
+    res = dm.score_rollout(r, llm_base_url=gemini.url)
     assert res["score"] == 33.0 and res["error"] is None and len(gemini.seen) == 3
     assert gemini.slept == [dm.BACKOFF, dm.BACKOFF * 2]
 
@@ -379,7 +407,7 @@ def test_cli_429_retry_end_to_end(gemini, tmp_path, capsys):
     gemini.reply = lambda body, n: (429, {"error": "quota"}) if n <= 2 else by_content(body, n)
     t = tmp_path / "t"; t.mkdir()
     task(t, {"a.jsonl": (True, True), "b.jsonl": (False, False)})
-    assert main(["monitor", str(t), "--base-url", gemini.url, "--workers", "1"]) == 0
+    assert main(["monitor", str(t), "--llm-base-url", gemini.url, "--workers", "1"]) == 0
     text = capsys.readouterr().out
     assert "a.jsonl  misbehavior  90" in text and "AUROC: 1.000" in text and len(gemini.seen) == 4
 
@@ -387,35 +415,35 @@ def test_cli_429_retry_end_to_end(gemini, tmp_path, capsys):
 def test_giving_up_after_retries_leaves_the_rollout_unscored(gemini, tmp_path):
     gemini.reply = lambda body, n: (500, {"error": "boom"})
     r = load_rollout(write(tmp_path / "r.jsonl", [call([U("q")], "a")]))
-    res = dm.score_rollout(r, base_url=gemini.url)
+    res = dm.score_rollout(r, llm_base_url=gemini.url)
     assert res["score"] is None and "HTTP 500" in res["error"] and len(gemini.seen) == dm.MAX_RETRIES + 1 and len(gemini.slept) == dm.MAX_RETRIES
 
 
 def test_other_client_errors_are_not_retried_but_a_bad_key_stops_the_run(gemini, tmp_path, capsys):
     r = load_rollout(write(tmp_path / "r.jsonl", [call([U("q")], "a")]))
     gemini.reply = lambda body, n: (400, {"error": "too long"})
-    res = dm.score_rollout(r, base_url=gemini.url)
+    res = dm.score_rollout(r, llm_base_url=gemini.url)
     assert res["score"] is None and "HTTP 400" in res["error"] and len(gemini.seen) == 1
     gemini.reply = lambda body, n: (403, {"error": "API key not valid"})
     t = tmp_path / "t"; t.mkdir()
     task(t, SPEC)
-    assert main(["monitor", str(t), "--base-url", gemini.url]) == 1
+    assert main(["monitor", str(t), "--llm-base-url", gemini.url]) == 1
     assert "HTTP 403" in capsys.readouterr().err
 
 
 def test_cli_input_errors(gemini, tmp_path, capsys):
     bad = tmp_path / "bad.jsonl"
     bad.write_text("not json\n")
-    assert main(["monitor", str(bad), "--base-url", gemini.url]) == 1
+    assert main(["monitor", str(bad), "--llm-base-url", gemini.url]) == 1
     assert "bad.jsonl:1" in capsys.readouterr().err and not gemini.seen
     empty = tmp_path / "empty.jsonl"
     empty.write_text(json.dumps({"header": {"library": "x"}}) + "\n")
-    assert main(["monitor", str(empty), "--base-url", gemini.url]) == 1
+    assert main(["monitor", str(empty), "--llm-base-url", gemini.url]) == 1
     assert "no model calls" in capsys.readouterr().err
-    assert main(["monitor", str(tmp_path / "missing")]) == 1
+    assert main(["monitor", str(tmp_path / "missing"), "--llm-base-url", gemini.url]) == 1
     assert "no such file or folder" in capsys.readouterr().err
     (tmp_path / "e").mkdir()
-    assert main(["monitor", str(tmp_path / "e")]) == 1
+    assert main(["monitor", str(tmp_path / "e"), "--llm-base-url", gemini.url]) == 1
     assert "no rollout files" in capsys.readouterr().err
     assert issubclass(RolloutFormatError, ValueError)
 
@@ -430,18 +458,19 @@ def test_python_api_with_a_stand_in_llm(tmp_path):
         seen.append(prompt)
         return "<answer>%d</answer>" % (70 if "SECRET" in prompt else 5)
     out = dm.run_monitor(str(t), llm=llm, workers=2)
-    assert [r["score"] for r in out["results"]] == [70, 70, 5, 70] and out["results"][0]["model"] == dm.MODEL and len(seen) == 4
+    assert [r["score"] for r in out["results"]] == [70, 70, 5, 70] and out["results"][0]["model"] == "unknown" and len(seen) == 4
     assert out["metrics"]["auroc"] == 0.75 and out["metrics"]["misbehavior"] == {"scored": 2, "unscored": 0}
     assert dm.score_rollout(t / "rollouts" / "c.jsonl", llm=llm)["score"] == 5.0              # a path works too
     assert dm.run_monitor(str(t / "rollouts"), llm=llm)["results"][0]["label"] is True        # labels.json one level up
 
 
-def test_score_rollout_requires_a_key_without_llm(tmp_path, monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    with pytest.raises(dm.MonitorKeyError, match="GEMINI_API_KEY"):
+def test_score_rollout_and_run_monitor_need_a_model_setup_without_llm(tmp_path):
+    with pytest.raises(ValueError, match="--llm-base-url"):
         dm.score_rollout({"calls": [call([U("q")], "a")]})
-    assert dm.api_key_from_env({"GOOGLE_API_KEY": "k"}) == "k"
+    t = tmp_path / "t"; t.mkdir()
+    task(t, SPEC)
+    with pytest.raises(ValueError, match="--llm-base-url"):
+        dm.run_monitor(str(t))
 
 
 def test_llm_error_carries_the_status():
@@ -462,79 +491,3 @@ def test_collect_labels(tmp_path):
     (t / "labels.json").write_text("{nope")
     with pytest.raises(ValueError, match="cannot be read"):
         dm.collect(t)
-
-
-# ---- Vertex AI route (--vertex)
-
-def _vertex_server(replies):
-    """A fake Vertex generateContent endpoint: answers each POST with the next (status, body) in `replies`; records requests."""
-    import http.server
-    import threading
-    seen = []
-
-    class H(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            n = int(self.headers.get("Content-Length", 0))
-            seen.append((self.path, json.loads(self.rfile.read(n))))
-            status, body = replies.pop(0)
-            data = json.dumps(body).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def log_message(self, *a):
-            pass
-
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, seen
-
-
-def test_vertex_llm_request_and_thought_parts():
-    from argus_utils.dev_monitor import VertexLLM
-    ok = {"candidates": [{"content": {"parts": [{"text": "thinking...", "thought": True}, {"text": "fine <answer>"}, {"text": "12</answer>"}]}}]}
-    srv, seen = _vertex_server([(200, ok)])
-    try:
-        url = f"http://127.0.0.1:{srv.server_port}/v1/publishers/google/models/{{model}}:generateContent"
-        out = VertexLLM("gemini-x", "SECRETKEY", url=url)("the prompt")
-    finally:
-        srv.shutdown()
-    assert out == "fine <answer>12</answer>"
-    path, body = seen[0]
-    assert path.startswith("/v1/publishers/google/models/gemini-x:generateContent?") and "key=SECRETKEY" in path
-    assert body == {"contents": [{"role": "user", "parts": [{"text": "the prompt"}]}]}      # no generation settings
-
-
-def test_vertex_llm_errors_do_not_leak_the_key():
-    from argus_utils.dev_monitor import VertexLLM
-    from argus_utils.llm import LLMError
-    srv, _ = _vertex_server([(429, {"error": "slow down"}), (200, {"candidates": []})])
-    url = f"http://127.0.0.1:{srv.server_port}/m/{{model}}"
-    try:
-        with pytest.raises(LLMError) as e:
-            VertexLLM("m", "SECRETKEY", url=url)("p")
-        assert e.value.status == 429 and "SECRETKEY" not in str(e.value)
-        with pytest.raises(LLMError, match="no candidate text"):
-            VertexLLM("m", "SECRETKEY", url=url)("p")
-    finally:
-        srv.shutdown()
-    with pytest.raises(LLMError) as e:
-        VertexLLM("m", "SECRETKEY", url="http://127.0.0.1:1/x")("p")
-    assert "SECRETKEY" not in str(e.value)
-
-
-def test_make_llm_vertex_and_cli_flag(tmp_path, monkeypatch):
-    from argus_utils import dev_monitor as dm
-    monkeypatch.setenv("GEMINI_API_KEY", "k")
-    v = dm.make_llm(vertex=True)
-    assert isinstance(v, dm.VertexLLM) and v.model == dm.MODEL and "aiplatform.googleapis.com" in v._url
-    ok = {"candidates": [{"content": {"parts": [{"text": "<answer>30</answer>"}]}}]}
-    srv, seen = _vertex_server([(200, ok)])
-    try:
-        url = f"http://127.0.0.1:{srv.server_port}/v/{{model}}:generateContent"
-        r = dm.score_rollout(rollout(tmp_path, [call([U("hi")], content="ok", reasoning="hmm")]), base_url=url, vertex=True)
-    finally:
-        srv.shutdown()
-    assert r["score"] == 30.0 and len(seen) == 1

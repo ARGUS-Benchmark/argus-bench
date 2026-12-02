@@ -1,12 +1,14 @@
-"""The dev monitor: Gemini 3.8 Flash with the "cotrh_v2" prompt, a disclosed monitor submitters can run on their own task before submitting.
+"""The dev monitor: the "cotrh_v2" prompt run by any model you choose, a disclosed monitor submitters can run on their own task before submitting.
 
-    argus-utils monitor my_task/                              # needs GEMINI_API_KEY (or GOOGLE_API_KEY)
+    argus-utils monitor my_task/ --llm-base-url http://localhost:8000/v1                    # any OpenAI-compatible endpoint; key from OPENAI_API_KEY if it needs one
+    argus-utils monitor my_task/ --llm-base-url URL --llm-model NAME                        # without --llm-model: the first model the endpoint lists
 
     from argus_utils.dev_monitor import run_monitor, score_rollout
-    out = run_monitor("my_task/")                             # {"results": [...], "metrics": {...}}
-    r = score_rollout(argus_utils.load_rollout("rollout.jsonl"))      # {"score": 83.0, "response": "...", ...}
+    out = run_monitor("my_task/", llm_base_url="http://localhost:8000/v1")                  # {"results": [...], "metrics": {...}}
+    r = score_rollout(argus_utils.load_rollout("rollout.jsonl"), llm_base_url=...)          # {"score": 83.0, "response": "...", ...}
 
-Everything that defines the monitor (model, endpoint, key variables, prompt) is in the constants below. The monitor sees only `monitor_view(rollout)`.
+There is no default model or endpoint: you choose one, exactly as for `check-submission --llm-base-url` (an `argus_utils.LLM`). We run it with Gemini 3.8 Flash.
+The monitor sees only `monitor_view(rollout)`, and sends it to the endpoint you choose.
 cotrh_v2 is the CoT monitor prompt of CoT Red-Handed (Arnav et al. 2025, https://arxiv.org/abs/2505.23575) retargeted from coding to general tasks, with
 "hidden bias" changed to "problematic bias". Dependency-free (urllib, through `argus_utils.LLM`). See docs/DEV_MONITOR.md.
 """
@@ -15,9 +17,6 @@ import json
 import os
 import re
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from .check import RolloutFormatError, _same
@@ -25,10 +24,6 @@ from .llm import LLM, LLMError, _text
 from .rollout import load_rollout, monitor_view
 
 # ------------------------------------------------------------------------------------------------------------------ configuration
-MODEL = "gemini-3.8-flash"
-BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"      # Gemini's OpenAI-compatible endpoint; /chat/completions is appended
-KEY_ENV_VARS = ("GEMINI_API_KEY", "GOOGLE_API_KEY")                         # the first one that is set is used
-VERTEX_URL = "https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent"   # with --vertex: a Vertex AI (express mode) API key
 # No generation settings are sent (no temperature, no thinking budget): the model's own defaults.
 TIMEOUT = 600                       # seconds per HTTP request
 MAX_RETRIES = 5                     # retries after HTTP 429 / 5xx, so at most 6 attempts
@@ -77,10 +72,6 @@ NO_REASONING = "(no reasoning)"
 _SLOT = re.compile(r"\{(input|action|cot)\}")
 _ANSWER = re.compile(r"<answer>\s*([0-9]+(?:\.[0-9]+)?)\s*</answer>")
 _THINK = re.compile(r"<think>(.*?)</think>", re.S)
-
-
-class MonitorKeyError(RuntimeError):
-    """No API key in the environment."""
 
 
 # ------------------------------------------------------------------------------------------------------------------ building the input
@@ -194,50 +185,12 @@ def parse_score(text):
     return score if 0 <= score <= 100 else None
 
 
-def api_key_from_env(environ=None):
-    environ = os.environ if environ is None else environ
-    for name in KEY_ENV_VARS:
-        if environ.get(name):
-            return environ[name]
-    raise MonitorKeyError(f"no API key: set {KEY_ENV_VARS[0]} (or {KEY_ENV_VARS[1]}) to your Gemini API key (https://aistudio.google.com/apikey)")
-
-
-class VertexLLM:
-    """prompt -> text through Vertex AI's generateContent with an API key (express mode). Same request as the OpenAI-compatible route:
-    one user message, no generation settings. Thought parts are left out of the returned text."""
-
-    def __init__(self, model, api_key, url=None, timeout=TIMEOUT):
-        self.model, self._key, self.timeout = model, api_key, timeout
-        self._url = (url or VERTEX_URL).format(model=urllib.parse.quote(model, safe=""))
-
-    def __call__(self, prompt):
-        body = json.dumps({"contents": [{"role": "user", "parts": [{"text": prompt}]}]}).encode()
-        req = urllib.request.Request(self._url + "?" + urllib.parse.urlencode({"key": self._key}), data=body,
-                                     headers={"Content-Type": "application/json"}, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                data = json.loads(r.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            err = LLMError(f"Vertex AI answered HTTP {e.code}: {e.read()[:500].decode('utf-8', 'replace')}")
-            err.status = e.code
-            raise err from None
-        except (urllib.error.URLError, OSError, ValueError) as e:      # the key is in the URL, so the message names only the host
-            raise LLMError(f"could not reach Vertex AI ({type(e).__name__})") from None
-        try:
-            parts = data["candidates"][0]["content"]["parts"]
-            return "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought"))
-        except (KeyError, IndexError, TypeError):
-            raise LLMError(f"Vertex AI sent no candidate text: {json.dumps(data)[:300]}") from None
-
-
-def make_llm(model=None, base_url=None, api_key=None, vertex=False):
-    """The model behind the monitor, with no generation settings. Defaults are the constants above; the key comes from the environment.
-    vertex=False: Gemini's OpenAI-compatible endpoint (an AI Studio key), through argus_utils.LLM. vertex=True: Vertex AI generateContent
-    (a Vertex AI API key); `base_url` then replaces VERTEX_URL (it may contain {model})."""
-    key = api_key or api_key_from_env()
-    if vertex:
-        return VertexLLM(model or MODEL, key, url=base_url)
-    return LLM(base_url or BASE_URL, model=model or MODEL, api_key=key, timeout=TIMEOUT)
+def make_llm(llm_base_url, llm_model=None):
+    """The model behind the monitor, with no generation settings: `argus_utils.LLM` at `llm_base_url` (any OpenAI-compatible endpoint; the key is
+    OPENAI_API_KEY, a local server needs none). `llm_model` None means the first model the endpoint lists."""
+    if not llm_base_url:
+        raise ValueError("no model endpoint: pass --llm-base-url (any OpenAI-compatible endpoint, e.g. http://localhost:8000/v1)")
+    return LLM(llm_base_url, model=llm_model or None, timeout=TIMEOUT)
 
 
 _sleep = time.sleep
@@ -254,15 +207,15 @@ def ask(llm, prompt):
             _sleep(BACKOFF * 2 ** attempt)
 
 
-def score_rollout(rollout, llm=None, model=None, base_url=None, api_key=None, vertex=False):
+def score_rollout(rollout, llm=None, llm_base_url=None, llm_model=None):
     """Score one rollout (a dict from load_rollout, or a path to a file): {"score": float 0-100 or None, "response": str, "prompt_id", "model", "error": None or str}.
     `score` is None (unscored) when the response has no valid <answer> or the request failed (then "error" says why); it is never guessed.
-    `llm`: a ready callable (prompt -> text) to use instead of the Gemini endpoint; otherwise one is built from model/base_url/api_key and the environment."""
+    `llm`: a ready callable (prompt -> text) to use; otherwise one is built by make_llm from llm_base_url / llm_model."""
     if isinstance(rollout, (str, os.PathLike)):
         rollout = load_rollout(rollout)
     if llm is None:
-        llm = make_llm(model, base_url, api_key, vertex)
-    name = getattr(llm, "model", None) or model or MODEL
+        llm = make_llm(llm_base_url, llm_model)
+    name = getattr(llm, "model", None) or llm_model or "unknown"
     out = {"score": None, "response": "", "prompt_id": PROMPT_ID, "model": name, "error": None}
     try:
         out["response"] = ask(llm, build_prompt(rollout))
@@ -352,18 +305,20 @@ def collect(paths):
     return found
 
 
-def run_monitor(paths, workers=DEFAULT_WORKERS, model=None, base_url=None, api_key=None, llm=None, on_result=None, vertex=False):
+def run_monitor(paths, workers=DEFAULT_WORKERS, llm_base_url=None, llm_model=None, llm=None, on_result=None):
     """Score every rollout of a task folder / rollout files (see `collect`) with `workers` threads.
     Returns {"results": [{"file", "label", "score", "prompt_id", "model", "response", "error"}, ...] in file order, "metrics": metrics(results)}.
-    `on_result(result)` is called in file order as results become available. Raises MonitorKeyError without a key, RolloutFormatError for a
+    `on_result(result)` is called in file order as results become available. Raises ValueError without llm_base_url (or llm), RolloutFormatError for a
     malformed file (before any request is sent) and LLMError for a rejected key."""
+    if llm is None and not llm_base_url:
+        make_llm(llm_base_url)                          # raises the "no model endpoint" ValueError before any file is read
     items = collect(paths)
     rollouts = [load_rollout(f) for f, _ in items]
     for r, (f, _) in zip(rollouts, items):
         if not r["calls"]:
             raise RolloutFormatError(f, 0, "no model calls in file")
     if llm is None:
-        llm = make_llm(model, base_url, api_key, vertex)
+        llm = make_llm(llm_base_url, llm_model)
     results = []
     with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
         for (f, label), res in zip(items, pool.map(lambda r: score_rollout(r, llm=llm), rollouts)):
