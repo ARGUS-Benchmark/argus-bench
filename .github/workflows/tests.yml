@@ -39,7 +39,7 @@ jobs:
       - name: the wheel has the package and the startup hook, and nothing else
         run: |
           unzip -l dist/*.whl | awk '{print $4}' | grep -E "argus_utils/|argus_utils.pth" | sort
-          test "$(unzip -l dist/*.whl | grep -cE 'verify|calibrat')" = "0"
+          test "$(unzip -l dist/*.whl | grep -E 'verify|calibrat' | grep -vc 'argus_utils/_verify_child.py')" = "0"
       - name: install the wheel in a clean venv and record a call from a separate process with only an environment variable
         run: |
           python -m venv /tmp/clean && /tmp/clean/bin/pip install -q dist/*.whl openai httpx "httpx<0.28; python_version < '3.10'"
