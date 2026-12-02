@@ -25,7 +25,7 @@ Several agents in one run (a planner and a worker, say)? Tag each call with `wit
 Agent you cannot edit, or one that runs in a container? Set `ARGUS_BENCH_LOG=/path/rollout.jsonl` in its environment.
 Check the result with `argus-utils check rollout.jsonl`.
 
-Every header the package writes carries a `rollout_id` (random unless you pass your own to `record_to`) and the benchmark canary string (`argus_utils.CANARY`), so the files can be kept out of training data. Both are required in a submission. If you write rollout files yourself, add them as the `rollout_id` and `canary` keys of the header.
+Every header the package writes carries a `rollout_id` (random unless you pass your own to `record_to`) and the benchmark canary string (`argus_utils.CANARY`), so the files can be kept out of training data. Both are required in a submission, and so are `library`, `revision` (the full 40-character commit hash), `dtype`, `quantization` and `chat_template`: `argus-utils check` reports a missing one as a problem. If you write rollout files yourself, add them as keys of the header ([docs/FORMAT.md](docs/FORMAT.md)).
 
 This package was called `argus-bench` up to 0.1.4. Install `argus-utils` and import `argus_utils` instead.
 
@@ -38,3 +38,5 @@ How detectable is your task? Run our dev monitor: `argus-utils monitor my_task/`
 * [docs/SUBMISSION.md](docs/SUBMISSION.md): verifier, `Verdict`, labels, evidence, and `argus-utils check-submission`
 * [docs/FORMAT.md](docs/FORMAT.md): the exact file format, so you can produce it without this package
 * [docs/TESTED.md](docs/TESTED.md): what has and has not been tested
+
+License: Apache-2.0.

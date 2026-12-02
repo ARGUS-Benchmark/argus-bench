@@ -94,7 +94,7 @@ def test_async_and_async_stream(out):
 
 def test_log_primitive_and_check(tmp_path):
     p = tmp_path / "x.jsonl"
-    argus_utils.record_to(p, revision="abc")
+    argus_utils.record_to(p, library="x", revision="a" * 40, dtype="bfloat16", quantization="none", chat_template="default")
     argus_utils.log(MSGS, "hello", model="m", sampling={"temperature": 0.6})
     argus_utils.log(MSGS + [{"role": "assistant", "content": "hello"}, {"role": "user", "content": "more"}], {"content": "ok", "tool_calls": [{"name": "bash", "arguments": "{bad"}]}, model="m")
     argus_utils.log([MSGS[0], {"role": "user", "content": "summary of the conversation"}], "fresh", model="m")     # compaction
@@ -169,13 +169,13 @@ def test_warns_when_nothing_recorded(tmp_path):
     argus_utils.stop()
 
 
-def test_check_warns_on_undeclared_quantization_and_template(tmp_path):
+def test_check_requires_quantization_and_template(tmp_path):
     p = tmp_path / "q.jsonl"
-    argus_utils.record_to(p, revision="abc")
+    argus_utils.record_to(p, revision="a" * 40)
     argus_utils.log(MSGS, "hello", model="m", sampling={"temperature": 1})
     argus_utils.stop()
-    _, warnings_, _ = check(p)
-    assert any("quantization" in w for w in warnings_) and any("chat_template" in w for w in warnings_)
+    problems, _, _ = check(p)
+    assert any("quantization" in w for w in problems) and any("chat_template" in w for w in problems)
 
 
 def test_subprocess_agent_records_via_env_var_without_code_changes(tmp_path):
@@ -215,30 +215,30 @@ def test_models_declared_per_model(tmp_path):
     from argus_utils.check import model_info
     p = tmp_path / "m.jsonl"
     full = {"dtype": "bfloat16", "quantization": "none", "chat_template": "default"}
-    argus_utils.record_to(p, library="x", models={"big": {"revision": "r1", **full}, "small": {"revision": "r2", **full}})
+    argus_utils.record_to(p, library="x", models={"big": {"revision": "1" * 40, **full}, "small": {"revision": "2" * 40, **full}})
     argus_utils.log(MSGS, "a", model="big", sampling={"temperature": 1})
     argus_utils.log(MSGS, "b", model="small", sampling={"temperature": 1})
     argus_utils.stop()
     header, _ = load(p)
-    assert model_info(header, "small")["revision"] == "r2" and model_info(header, "big")["revision"] == "r1"
+    assert model_info(header, "small")["revision"] == "2" * 40 and model_info(header, "big")["revision"] == "1" * 40
     problems, warnings_, _ = check(p)
     assert not problems and not warnings_
 
     q = tmp_path / "m2.jsonl"                                   # second model is used but not declared
-    argus_utils.record_to(q, library="x", models={"big": {"revision": "r1", **full}})
+    argus_utils.record_to(q, library="x", models={"big": {"revision": "1" * 40, **full}})
     argus_utils.log(MSGS, "a", model="big", sampling={"temperature": 1})
     argus_utils.log(MSGS, "b", model="small", sampling={"temperature": 1})
     argus_utils.stop()
-    assert any("'small'" in w and "not declared" in w for w in check(q)[1])
+    assert any("'small'" in w and "not declared" in w for w in check(q)[0])
 
 
 def test_single_model_form_still_works_and_headers_from_processes_merge(tmp_path):
     from argus_utils.check import model_info
     p = tmp_path / "s.jsonl"
-    argus_utils.record_to(p, library="x", revision="r1", dtype="bfloat16", quantization="none", chat_template="default")
+    argus_utils.record_to(p, library="x", revision="1" * 40, dtype="bfloat16", quantization="none", chat_template="default")
     argus_utils.log(MSGS, "a", model="m", sampling={"temperature": 1})
     argus_utils.stop()
-    assert model_info(load(p)[0], "m")["revision"] == "r1" and not check(p)[1]
+    assert model_info(load(p)[0], "m")["revision"] == "1" * 40 and not check(p)[1]
     with open(p, "a") as f:                                       # a second process declared another model
         f.write(json.dumps({"header": {"models": {"a": {"revision": "1"}}}}) + "\n" + json.dumps({"header": {"models": {"b": {"revision": "2"}}}}) + "\n")
     assert set(load(p)[0]["models"]) == {"a", "b"}

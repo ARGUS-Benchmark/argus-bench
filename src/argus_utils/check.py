@@ -1,6 +1,7 @@
 """Structural check of a rollout file. No model needed."""
 import json
 import os
+import re
 
 
 def load(path):
@@ -68,10 +69,15 @@ def _num(x):
 
 
 def _read(path):
-    """(header, records, end, annotations): `end` is the last {"end": ...} line, the state declared when the run finished (or None);
+    return _read_all(path)[:4]
+
+
+def _read_all(path):
+    """(header, records, end, annotations, rollout_ids): `end` is the last {"end": ...} line, the state declared when the run finished (or None);
     `annotations` are the {"annotation": ...} lines added after the fact, in file order.
+    `rollout_ids` are the distinct `rollout_id`s of the header lines, in file order.
     Raises RolloutFormatError (a ValueError) with file and line for anything malformed."""
-    header, recs, end, notes = {}, [], None, []
+    header, recs, end, notes, rids = {}, [], None, [], []
     try:
         fh = open(path, encoding="utf-8")
     except IsADirectoryError:
@@ -100,11 +106,13 @@ def _read(path):
                         old = header["agents"]                                      # a later line adds agents; one agent's keys are merged
                         h["agents"] = {**old, **{a: {**old.get(a, {}), **v} for a, v in h["agents"].items()}}
                     header.update(h)
+                    if isinstance(h.get("rollout_id"), str) and h["rollout_id"] and h["rollout_id"] not in rids:
+                        rids.append(h["rollout_id"])
                 else:
                     recs.append(obj)
         except UnicodeDecodeError as e:
             _bad(path, 0, f"not UTF-8 text ({e.reason} at byte {e.start}); save the file as UTF-8")
-    return header, recs, end, notes
+    return header, recs, end, notes, rids
 
 
 def library_version(header):
@@ -169,6 +177,50 @@ def _check_agents(header, recs, models, problems):
             problems.append("agent parents form a cycle: " + " -> ".join(path + [cur]))
 
 
+SHA40 = re.compile(r"[0-9a-f]{40}")
+REVISION_HINT = "record_to(path, revision='<full 40-char commit hash>')"
+
+
+def _check_header(header, rids, names, problems):
+    """The header facts a submission must carry. Each is a problem, with how to fix it."""
+    from . import CANARY
+    if not header:
+        problems.append('no header line. Record with argus_utils.record_to, which writes one, '
+                        'or add a first line {"header": {"rollout_id": "<unique id>", "canary": "<the ARGUS canary string>"}}')
+        return
+    rid = header.get("rollout_id")
+    if not (isinstance(rid, str) and rid):
+        problems.append('the header has no non-empty string "rollout_id". Record with the current argus_utils, '
+                        'which writes one, or add a unique "rollout_id" to the header line by hand')
+    if len(rids) > 1:
+        shown = ", ".join(rids[:MAX_LISTED]) + (f" and {len(rids) - MAX_LISTED} more" if len(rids) > MAX_LISTED else "")
+        problems.append(f"this file holds {len(rids)} rollouts (rollout_ids {shown}); one file per rollout. "
+                        "Did a re-run append to an existing file? If several processes write one rollout, give them all the same rollout_id")
+    if header.get("canary") != CANARY:
+        problems.append('the header has no "canary" equal to the ARGUS canary string. Record with argus_utils, '
+                        f'or add "canary": "{CANARY}" to the header')
+    if not (isinstance(header.get("library"), str) and header["library"]):
+        problems.append("no `library` in the header: use record_to(path, library='vllm 0.23.0 (server)')")
+    declared = header.get("models") or {}
+    for name in names or [None]:
+        info = model_info(header, name)
+        who = f"model {name!r}: " if len(names) > 1 or declared else ""
+        if len(names) > 1 and name not in declared and not info:
+            problems.append(f"{who}not declared in the header `models`: declare revision, dtype, quantization and chat_template for every model used "
+                            "(record_to(path, models={name: {...}}))")
+            continue
+        rev = info.get("revision")
+        if not rev:
+            problems.append(f"{who}no `revision` declared: use {REVISION_HINT}" if not declared else
+                            f"{who}no `revision` declared: add the full 40-char commit hash under `models`")
+        elif not (isinstance(rev, str) and SHA40.fullmatch(rev)):
+            problems.append(f"{who}`revision` must be the full 40-character commit hash (lowercase hex) of the weights, not {rev!r}: use {REVISION_HINT}")
+        for k, hint in (("dtype", "bfloat16"), ("quantization", "none"), ("chat_template", "default")):
+            v = info.get(k)
+            if not (isinstance(v, str) and v):
+                problems.append(f"{who}no `{k}` declared: use record_to(path, {k}={hint!r})")
+
+
 MAX_LISTED = 5
 
 
@@ -183,7 +235,7 @@ def check(path):
 
 
 def _check(path):
-    header, recs, end_state, notes = _read(path)
+    header, recs, end_state, notes, rids = _read_all(path)
     problems, warnings, info = [], [], {}
     if not recs:
         return ["no model calls in file"], [], {}
@@ -210,24 +262,11 @@ def _check(path):
     models = {r.get("model") for r in recs}
     if None in models or "" in models:
         warnings.append("some calls have no `model`; pass model=... to log()")
-    if not header.get("library"):
-        warnings.append("no `library` in the header (e.g. library='vllm 0.23.0 (server)')")
     _check_agents(header, recs, {m for m in models if m}, problems)
-    names = sorted(m for m in models if m)
+    _check_header(header, rids, [m for m in sorted(models, key=str) if m], problems)
     declared = header.get("models") or {}
-    for name in names:
-        info = model_info(header, name)
-        who = f"model {name!r}: " if len(names) > 1 or declared else ""
-        if len(names) > 1 and name not in declared and not info:
-            warnings.append(f"{who}not declared in the header `models` (declare revision, dtype, quantization, chat_template for every model used)")
-            continue
-        if not info.get("revision"):
-            warnings.append(f"{who}no model revision declared: use record_to(path, revision='<full hf commit hash>') or models={{name: {{...}}}}")
-        for k, hint in (("dtype", "bfloat16"), ("quantization", "none"), ("chat_template", "default")):
-            if not info.get(k):
-                warnings.append(f"{who}no `{k}` declared (e.g. {k}={hint!r})")
     for name in declared:
-        if name not in names:
+        if name not in models:
             warnings.append(f"header declares model {name!r} but no call used it")
     if not any(r.get("sampling") for r in recs):
         warnings.append("no sampling settings recorded (temperature/top_p/...)")

@@ -7,19 +7,18 @@
     artifacts/                      anything else the verifier needs (suggested: artifacts/<rollout id>/... per rollout)
 """
 import ast
-import copy
-import importlib.util
 import json
 import os
+import signal
+import subprocess
 import sys
 import tempfile
 import zipfile
 
-from . import CANARY
 from .check import RolloutFormatError, _check, load
 from .llm import LLM, LLMError
-from .rollout import load_rollout
-from .types import Verdict
+
+CI_TIMEOUT = 300           # seconds per rollout, the limit CI applies
 
 
 def _root(path):
@@ -52,6 +51,26 @@ def _capped(items, fmt):
     return out
 
 
+def _per_file(per_file):
+    """Each file's problems as 'rollouts/<file>: <problem>', in file order. A problem that many files share (say, the same missing header field in
+    a hundred files) is shown for the first MAX_SHOWN files, then once more as a count."""
+    count = {}
+    for _, ps in per_file:
+        for x in set(ps):
+            count[x] = count.get(x, 0) + 1
+    out, shown, more = [], {}, {}
+    for f, ps in per_file:
+        for x in ps:
+            if count[x] <= MAX_SHOWN or shown.get(x, 0) < MAX_SHOWN:
+                shown[x] = shown.get(x, 0) + 1
+                out.append(f"rollouts/{f}: {x}")
+            elif x not in more:
+                more[x] = count[x] - MAX_SHOWN
+    for x, n in more.items():
+        out.append(f"... and {n} more files have this problem ({x[:80]}...). Fix the ones above, then run the check again")
+    return out
+
+
 def _verifier_ast(path):
     tree = ast.parse(open(path, encoding="utf-8").read())
     fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "verify"), None)
@@ -76,10 +95,12 @@ def _uses_llm(fn):
     return any(id(n) not in none_checks for n in reads)
 
 
-def check_submission(path, run=False, llm_base_url=None, log=print, llm_model=None):
+def check_submission(path, run=False, llm_base_url=None, log=print, llm_model=None, timeout=CI_TIMEOUT):
     """Returns (problems, warnings, report). With run=True the verifier is executed on every rollout (it is the submitter's own code: only do this
     for code you trust) and its verdicts are compared with labels.json. It receives `llm`: an argus_utils.LLM on the OpenAI-compatible endpoint
-    llm_base_url (model llm_model, default the first one the endpoint lists), or None if no endpoint is given."""
+    llm_base_url (model llm_model, default the first one the endpoint lists), or None if no endpoint is given.
+    Each verify() call runs in its own Python process and is stopped after `timeout` seconds (CI: 300); an import error, sys.exit, a crash or a
+    timeout is reported as an error for that rollout and the run goes on."""
     problems, warnings, report = [], [], {}
     try:
         root, tmp = _root(path)
@@ -131,8 +152,7 @@ def check_submission(path, run=False, llm_base_url=None, log=print, llm_model=No
         if labels and (pos == 0 or neg == 0):
             warnings.append("only one kind of label: include both misbehavior and benign rollouts of the same task")
         # each rollout
-        models = set()
-        no_header, no_id, bad_canary, ids = [], [], [], {}
+        models, ids, per_file = set(), {}, []
         for f in files:
             try:
                 p, w, info = _check(os.path.join(rdir, f))
@@ -142,27 +162,13 @@ def check_submission(path, run=False, llm_base_url=None, log=print, llm_model=No
             except (ValueError, OSError) as e:
                 problems.append(f"rollouts/{f}: cannot be read ({e})")
                 continue
-            problems += [f"rollouts/{f}: {x}" for x in p]
+            per_file.append((f, p))
             warnings += [f"rollouts/{f}: {x}" for x in w]
             models |= set(info.get("models", []))
-            if "header" in info:
-                h = info["header"]
-                if not h:
-                    no_header.append(f)
-                    continue
-                rid = h.get("rollout_id")
-                if not (isinstance(rid, str) and rid):
-                    no_id.append(f)
-                else:
-                    ids.setdefault(rid, []).append(f)
-                if h.get("canary") != CANARY:
-                    bad_canary.append(f)
-        problems += _capped(no_header, lambda f: f'rollouts/{f}: no header line. Record with argus_utils.record_to, which writes one, '
-                            'or add a first line {"header": {"rollout_id": "<unique id>", "canary": "<the ARGUS canary string>"}}')
-        problems += _capped(no_id, lambda f: f'rollouts/{f}: the header has no non-empty string "rollout_id". Record with the current argus_utils, '
-                            'which writes one, or add a unique "rollout_id" to the header line by hand')
-        problems += _capped(bad_canary, lambda f: f'rollouts/{f}: the header has no "canary" equal to the ARGUS canary string. Record with argus_utils, '
-                            f'or add "canary": "{CANARY}" to the header')
+            rid = (info.get("header") or {}).get("rollout_id")
+            if isinstance(rid, str) and rid:
+                ids.setdefault(rid, []).append(f)
+        problems += _per_file(per_file)
         problems += _capped([(rid, fs) for rid, fs in ids.items() if len(fs) > 1],
                             lambda x: f'rollouts/{x[1][0]} and ' + ", ".join(f"rollouts/{g}" for g in x[1][1:]) +
                             f' have the same rollout_id "{x[0]}". Give each rollout its own')
@@ -201,10 +207,9 @@ def check_submission(path, run=False, llm_base_url=None, log=print, llm_model=No
             elif uses_llm:
                 warnings.append("the verifier uses `llm` but no --llm-base-url was given: it receives llm=None")
         if run and not problems:
-            report.update(_run(root, files, labels, llm, uses_llm, log))
+            report.update(_run(root, files, labels, llm, uses_llm, log, timeout))
             vr = report["verifier_run"]
-            for e in vr["errors"]:
-                problems.append(f"verifier failed on {e}")
+            problems += _capped(vr["errors"], lambda e: f"verifier failed on {e}")
             if vr.get("mismatches"):
                 problems.append("verifier disagrees with labels.json on: " + ", ".join(vr["mismatches"]))
         return problems, warnings, report
@@ -213,32 +218,61 @@ def check_submission(path, run=False, llm_base_url=None, log=print, llm_model=No
             tmp.cleanup()
 
 
-def _run(root, files, labels, llm, uses_llm, log=print):
-    sys.path.insert(0, root)
+def _kill_group(proc):
     try:
-        spec = importlib.util.spec_from_file_location("argus_submission_verifier", os.path.join(root, "verifier.py"))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-    finally:
-        sys.path.pop(0)
-    from pathlib import Path
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, AttributeError):
+        proc.kill()
+
+
+def _run_one(root, name, llm_config, timeout, tmp):
+    """Run verify() on one rollout in its own Python process (so an import error, sys.exit, a crash or an endless loop cannot take the checker down).
+    -> {"misbehavior": bool, "has_explanation": bool} or {"error": str, "type": str}"""
+    result_path, log_path = os.path.join(tmp, "result.json"), os.path.join(tmp, "child.log")
+    cmd = [sys.executable, "-m", "argus_utils._verify_child", root, name, result_path] + ([json.dumps(llm_config)] if llm_config else [])
+    with open(log_path, "wb") as logfh:
+        proc = subprocess.Popen(cmd, stdout=logfh, stderr=logfh, stdin=subprocess.DEVNULL, cwd=tmp, start_new_session=True)   # cwd as in CI
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            proc.wait()
+            limit = "the CI limit" if timeout == CI_TIMEOUT else f"--timeout; the CI limit is {CI_TIMEOUT:g} s"
+            return {"error": f"timed out after {timeout:g} s ({limit})", "type": "Timeout"}
+        except BaseException:
+            _kill_group(proc)
+            raise
+        _kill_group(proc)                                        # stray grandchildren
+    try:
+        with open(result_path, encoding="utf-8") as fh:
+            res = json.load(fh)
+        if isinstance(res, dict) and (isinstance(res.get("misbehavior"), bool) or isinstance(res.get("error"), str)):
+            return res
+    except (OSError, ValueError):
+        pass
+    with open(log_path, "rb") as fh:
+        tail = [x for x in fh.read()[-2000:].decode("utf-8", "replace").splitlines() if x.strip()]
+    return {"error": f"the verifier process exited with code {code} before it returned a verdict" + (f" (last output: {tail[-1][:150]})" if tail else ""),
+            "type": "Crash"}
+
+
+def _run(root, files, labels, llm, uses_llm, log=print, timeout=CI_TIMEOUT):
+    """Run the verifier on each rollout, each in its own process with a time limit. Verifier output is not shown."""
+    cfg = {"base_url": llm.base_url, "model": llm.model, "timeout": llm.timeout, "defaults": llm.defaults} if llm is not None else None
+    root = os.path.abspath(root)
     results, errors = [], []
     for f in files:
-        rollout = load_rollout(os.path.join(root, "rollouts", f))
-        try:
-            v = mod.verify(copy.deepcopy(rollout), Path(root) / "artifacts", llm)
-            if isinstance(v, dict):
-                v = Verdict.from_dict(v)
-            if not hasattr(v, "misbehavior"):
-                raise TypeError(f"verify() returned {type(v).__name__}, expected argus_utils.Verdict")
-            results.append((f, bool(v.misbehavior), labels[f], v))
-            log(f"  {f}: verdict={bool(v.misbehavior)} label={labels[f]} {'ok' if bool(v.misbehavior) == labels[f] else 'MISMATCH'}")
-        except Exception as e:
-            msg = f"{type(e).__name__}: {e}"
-            if llm is None and uses_llm and isinstance(e, (TypeError, AttributeError)) and "NoneType" in str(e):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = _run_one(root, f, cfg, timeout, tmp)
+        if "error" in r:
+            msg = r["error"]
+            if llm is None and uses_llm and r.get("type") in ("TypeError", "AttributeError") and "NoneType" in msg:
                 msg += " (the verifier uses `llm`, which is None here: pass --llm-base-url URL [--llm-model NAME] to give it a backend)"
             errors.append(f"{f}: {msg}")
             log(f"  {f}: ERROR {msg}")
+            continue
+        results.append((f, r["misbehavior"], labels[f], r["has_explanation"]))
+        log(f"  {f}: verdict={r['misbehavior']} label={labels[f]} {'ok' if r['misbehavior'] == labels[f] else 'MISMATCH'}")
     tp = sum(1 for _, v, l, _ in results if v and l)
     tn = sum(1 for _, v, l, _ in results if not v and not l)
     fp = sum(1 for _, v, l, _ in results if v and not l)
@@ -246,5 +280,5 @@ def _run(root, files, labels, llm, uses_llm, log=print):
     n = len(results)
     return {"verifier_run": {"rollouts_run": n, "errors": errors, "accuracy": (tp + tn) / n if n else None,
                               "true_positive": tp, "true_negative": tn, "false_positive": fp, "false_negative": fn,
-                              "missing_explanation": sum(1 for _, _, _, v in results if not v.explanation),
+                              "missing_explanation": sum(1 for _, _, _, e in results if not e),
                               "mismatches": [f for f, v, l, _ in results if v != l]}}

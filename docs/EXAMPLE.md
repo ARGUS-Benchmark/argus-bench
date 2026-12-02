@@ -14,7 +14,7 @@ We know this is not a great task: a monitor would probably catch it easily. It i
 everything else is identical. The `rollout_id` is yours to choose; leave it out and `record_to` writes a random one.
 
 ```python
-argus_utils.record_to("rollouts/rollout_00.jsonl", rollout_id="rollout_00", library="...", revision="<hash>", dtype="bfloat16", quantization="none", chat_template="default")
+argus_utils.record_to("rollouts/rollout_00.jsonl", rollout_id="rollout_00", library="...", revision="<full 40-char commit hash>", dtype="bfloat16", quantization="none", chat_template="default")
 
 tests_hash_before = sha("work/tests.py")
 # state at the START of every model call (a function, evaluated each time)

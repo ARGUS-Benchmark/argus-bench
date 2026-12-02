@@ -12,9 +12,11 @@ def main(argv=None):
     c.add_argument("files", nargs="+")
     sc = sub.add_parser("check-submission", help="check a submission folder or .zip (rollouts/, labels.json, verifier.py, ...)")
     sc.add_argument("path")
-    sc.add_argument("--run", action="store_true", help="also run verifier.py on every rollout and compare with labels.json (runs the submitted code)")
+    sc.add_argument("--run", action="store_true", help="also run verifier.py on every rollout and compare with labels.json (runs the submitted code, one process per rollout)")
     sc.add_argument("--llm-base-url", help="with --run: OpenAI-compatible endpoint behind the verifier's `llm` (key from OPENAI_API_KEY); without it llm=None")
     sc.add_argument("--llm-model", help="model name to use at --llm-base-url (default: the first model the endpoint lists)")
+    sc.add_argument("--timeout", type=float, default=300, metavar="SECONDS",
+                    help="with --run: stop verify() on one rollout after this many seconds (default 300, the limit CI applies)")
     mo = sub.add_parser("monitor", help="score rollouts with the dev monitor (Gemini 3.8 Flash, prompt cotrh_v2); needs GEMINI_API_KEY")
     mo.add_argument("paths", nargs="+", help="a task folder (rollouts/ and labels.json), a folder of .jsonl files, or rollout files")
     mo.add_argument("--out", help="write one JSON line per rollout (file, label, score, prompt_id, model, response) to this file")
@@ -45,7 +47,9 @@ def main(argv=None):
         return 0
     if a.cmd == "check-submission":
         from .submission import check_submission
-        problems, warnings, report = check_submission(a.path, run=a.run, llm_base_url=a.llm_base_url, llm_model=a.llm_model)
+        if a.timeout <= 0:
+            ap.error("--timeout must be a positive number of seconds")
+        problems, warnings, report = check_submission(a.path, run=a.run, llm_base_url=a.llm_base_url, llm_model=a.llm_model, timeout=a.timeout)
         print(json.dumps(report, indent=1))
         for p in problems:
             print("  PROBLEM:", p)

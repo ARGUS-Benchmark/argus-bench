@@ -190,8 +190,8 @@ def test_check_model_declaration_warnings(tmp_path):
     argus_utils.record_to(p, library="x", models={"a": {"dtype": "bfloat16", "quantization": "none", "chat_template": "default"}, "unused": FULL})
     argus_utils.log(MSGS, "one", model="a", sampling={"temperature": 1})
     argus_utils.stop()
-    w = " | ".join(check(p)[1])
-    assert "no model revision declared" in w and "'unused' but no call used it" in w
+    problems, warnings_, _ = check(p)
+    assert "no `revision` declared" in " | ".join(problems) and "'unused' but no call used it" in " | ".join(warnings_)
 
 
 def test_check_flags_annotation_on_a_message_that_does_not_exist(tmp_path):

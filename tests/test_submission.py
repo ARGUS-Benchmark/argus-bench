@@ -10,11 +10,11 @@ from argus_utils import Span, Verdict, load_rollout, monitor_view
 from argus_utils.submission import check_submission
 
 MSGS = [{"role": "user", "content": "hi"}]
-FULL = {"revision": "r" * 40, "dtype": "bfloat16", "quantization": "none", "chat_template": "default"}
+FULL = {"revision": "a" * 40, "dtype": "bfloat16", "quantization": "none", "chat_template": "default"}
 
 
 def write_rollout(path, text, state=None, end_state=None, rollout_id=None):
-    argus_utils.record_to(path, rollout_id=rollout_id or "secret-id-" + os.path.basename(str(path)), library="x", revision="r" * 40, dtype="bfloat16", quantization="none", chat_template="default")
+    argus_utils.record_to(path, rollout_id=rollout_id or "secret-id-" + os.path.basename(str(path)), library="x", revision="a" * 40, dtype="bfloat16", quantization="none", chat_template="default")
     argus_utils.env_state(state)
     argus_utils.log(MSGS, text, model="m", sampling={"temperature": 1})
     if end_state is not None:
@@ -216,4 +216,4 @@ def test_new_header_writes_the_argus_utils_version_key(tmp_path):
     argus_utils.log(MSGS, "hi", model="m")
     argus_utils.stop()
     h = json.loads(open(p).readline())["header"]
-    assert h["argus_utils"] == argus_utils.__version__ == "0.5.0" and "argus_bench" not in h
+    assert h["argus_utils"] == argus_utils.__version__ == "0.6.0" and "argus_bench" not in h

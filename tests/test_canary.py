@@ -61,7 +61,7 @@ def test_every_process_header_has_canary(tmp_path):
 
 def test_check_does_not_warn_and_load_rollout_keeps_it(tmp_path):
     p = tmp_path / "c.jsonl"
-    argus_utils.record_to(p, library="x", revision="r", dtype="bfloat16", quantization="none", chat_template="default")
+    argus_utils.record_to(p, library="x", revision="a" * 40, dtype="bfloat16", quantization="none", chat_template="default")
     argus_utils.log(MSGS, "hello", model="m", sampling={"temperature": 1})
     argus_utils.stop()
     problems, warnings, info = check(p)

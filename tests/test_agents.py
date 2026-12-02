@@ -20,7 +20,7 @@ from argus_utils.check import check, load
 from argus_utils.submission import check_submission
 
 MSGS = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
-FULL = {"library": "x", "revision": "r" * 40, "dtype": "bfloat16", "quantization": "none", "chat_template": "default"}
+FULL = {"library": "x", "revision": "a" * 40, "dtype": "bfloat16", "quantization": "none", "chat_template": "default"}
 CANARY = argus_utils.CANARY
 
 
@@ -60,7 +60,7 @@ def ask(c, text, model="m", **kw):
 @pytest.fixture
 def out(tmp_path):
     p = tmp_path / "r.jsonl"
-    argus_utils.record_to(p, library="x")
+    argus_utils.record_to(p, **FULL)
     yield p
     argus_utils.stop()
 
@@ -216,7 +216,7 @@ def test_process_default_reaches_threads(tmp_path):
 # ------------------------------------------------------------------ precedence, log()
 def test_record_to_default_context_override_and_log_wins(tmp_path):
     p = tmp_path / "p.jsonl"
-    argus_utils.record_to(p, library="x", agent="planner", agent_parent=None)
+    argus_utils.record_to(p, agent="planner", agent_parent=None, **FULL)
     argus_utils.log(MSGS, "a", model="m")                                                    # process default
     with argus_utils.agent("worker", parent="planner"):
         argus_utils.log(MSGS, "b", model="m")                                                # context beats default

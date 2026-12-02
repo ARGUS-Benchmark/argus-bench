@@ -14,7 +14,7 @@ Pick the row that matches how your agent calls the model. All of them write the 
 | anything else (another language, raw HTTP, another SDK) | [D. write the file yourself](#d-anything-else) |
 
 `record_to` gives every rollout a `rollout_id` (a random hex string). Pass your own to make it meaningful. Declare what you know about the run: `library`, and for the model `revision` (full commit hash), `dtype`, `quantization`, `chat_template`.
-`argus-utils check` warns about missing ones.
+They are required: `argus-utils check` reports a missing one, or a `revision` that is not a full 40-character hash, as a problem.
 
 ## A. OpenAI-compatible server
 
@@ -42,6 +42,8 @@ argus_utils.record_to("rollout.jsonl", rollout_id="task-17-run-3", library="vllm
 
 Notes:
 * The model server does not need any flag or plugin.
+* Use one file per rollout. `record_to` makes the path absolute and creates its folder, so a later `os.chdir` does not move the file; it raises an error at once if the path cannot be written, and prints a warning if the file already has lines (a second rollout would be appended).
+* If writing fails later (disk full, a value in `env_state` that is not JSON-able), a warning is printed once, recording stops and your agent carries on unchanged. A second warning at exit says the file is incomplete.
 * It hooks one internal function of the `openai` package. Capture tests pass on openai 1.6.1 up to 3.x. If a future version breaks the hook,
   `record_to` prints a warning, and at program exit another warning appears if no call was recorded.
 * Only `/chat/completions` is recorded. The Responses API is not.
@@ -59,6 +61,8 @@ ARGUS_BENCH_META='{"rollout_id": "task-17-run-3", "revision": "<hash>", "library
 
 Use one file per rollout: give every rollout its own `ARGUS_BENCH_LOG` path. Every Python process started with those variables records its `openai` calls to the file (the package ships a `.pth` file that starts the
 recording at interpreter start-up). Several processes can write to the same file. Processes that make no model call write nothing.
+If several processes write **one rollout**, put the same `rollout_id` in `ARGUS_BENCH_META` for all of them. Otherwise each process makes its own, and `argus-utils check` reports a file that holds several rollouts.
+If `ARGUS_BENCH_LOG` cannot be used (bad path, bad `ARGUS_BENCH_META`), each process prints one warning and the agent runs without recording.
 This is the same as route A, so the same notes apply.
 
 ## C. Model runs in your process
@@ -110,7 +114,7 @@ Extra keyword arguments to `log` (such as `finish_reason=`) are written into the
 
 ## D. Anything else
 
-Write the JSON Lines file yourself. [FORMAT.md](FORMAT.md) is the full specification and has a minimal example. The header needs a unique `rollout_id` and the `canary` string.
+Write the JSON Lines file yourself. [FORMAT.md](FORMAT.md) is the full specification and has a minimal example. The header needs a unique `rollout_id`, the `canary` string, and `library`, `revision` (full 40-character hash), `dtype`, `quantization` and `chat_template`.
 
 ## Several agents
 
@@ -161,7 +165,7 @@ rollout.jsonl: 4 calls  {"models": ["Qwen/Qwen3-1.7B"], "calls_extending_previou
   OK
 ```
 
-It reports problems (no messages, empty output, an `agent` that is not declared, ...), warnings (missing header declarations, tool-call arguments that are not valid JSON,
+It reports problems (no messages, empty output, an `agent` that is not declared, a missing or wrong header field such as `revision`, `dtype`, `canary` or `rollout_id`, a file that holds several rollouts, ...), warnings (tool-call arguments that are not valid JSON,
 missing sampling settings, a run that ends right after a tool call so its last result is not recorded) and how many calls continue the previous call's input vs. start a new context (compaction, a new conversation, or a
 parallel thread). No model and no network needed. Exit code 1 if there are problems.
 
